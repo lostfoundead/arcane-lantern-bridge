@@ -1,0 +1,12 @@
+# Build output (the built app is attached to a release instead)
+build/
+
+# Made by build.sh from icon/make_icons.swift
+icon/make_icons
+icon/AppIcon.iconset/
+
+# Local working notes and scratch pictures
+HANDOFF.md
+preview-*.png
+
+.DS_Store
