@@ -461,6 +461,7 @@ final class Model: ObservableObject {
         var lines = ["You can unplug the camera now"]
         if camera.id == "zve1" {
             lines += ["Record at XAVC HS 4K or XAVC S 4K, 24p only. 60p can crash the camera.",
+                      "If the camera's screen looks purple or glitchy, record for a few seconds. That clears it.",
                       "Don't play open-gate clips back on the camera: playback may crash or freeze it.",
                       "Keep the camera switched on. Switching it off ends open gate, and getting it back takes a battery pull and a new Apply.",
                       "To return to stock, take the battery out for 10 seconds. Do that before recording anything if the camera has been switched off."]
