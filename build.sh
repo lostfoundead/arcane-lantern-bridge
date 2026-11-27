@@ -1,6 +1,7 @@
 #!/bin/bash
 # Builds "Arcane Lantern Bridge.app" from Sources/main.swift and runner.sh. The camera kits are downloaded by the app itself.
 #   ./build.sh            (needs the Xcode Command Line Tools)
+#   ./build.sh --ready    also replaces the ready-made copy at the top of the project (maintainer only, before a release)
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 APP="$HERE/build/Arcane Lantern Bridge.app"
@@ -33,3 +34,9 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 PLIST
 codesign --force --deep -s - "$APP" >/dev/null 2>&1 || true
 echo "Built: $APP"
+if [ "${1:-}" = "--ready" ]; then
+  READY="$HERE/Arcane Lantern Bridge.app"
+  rm -rf "${READY:?}"
+  ditto "$APP" "$READY"
+  echo "Ready-made copy replaced: $READY"
+fi

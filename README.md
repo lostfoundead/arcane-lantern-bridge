@@ -2,6 +2,12 @@
 
 A Mac app that puts a simple window in front of the [ArcaneLantern](https://github.com/ArcaneLantern) open-gate kits for Sony cameras.
 
+### [⬇ Download for Mac](https://github.com/lostfoundead/arcane-lantern-bridge/releases/latest/download/Arcane-Lantern-Bridge-macOS.zip)
+
+Unzip it and drag the app into Applications. Apple silicon, macOS 13 or later. The first time you open it, macOS needs [one extra step](#get-it).
+
+The same app is also in the file list above, as `Arcane Lantern Bridge.app`. So the green **Code → Download ZIP** button works too: it gives you the app and the source code together.
+
 You pick your camera, follow four steps, and the app runs the kit for you: it checks the camera, applies open gate, and tells you when it is safe to unplug. The kits do the real work. This app only downloads them, runs their own scripts unchanged, and explains what is happening in plain words.
 
 ![The main window](docs/main.png)
@@ -32,7 +38,15 @@ The FX2 stays on an older kit for now: its newer kits ask an NTSC or PAL questio
 
 ## Get it
 
-**Download:** take `Arcane Lantern Bridge.app` from the [Releases](../../releases) page. The app is not signed with a paid Apple developer certificate, so the first time, right-click it and choose **Open**.
+**Download:** get [Arcane-Lantern-Bridge-macOS.zip](https://github.com/lostfoundead/arcane-lantern-bridge/releases/latest/download/Arcane-Lantern-Bridge-macOS.zip), unzip it, and drag `Arcane Lantern Bridge.app` into Applications. That zip holds only the app. The green **Code → Download ZIP** button gives you the same app plus the source code; the app is the one with the icon, in the folder you unzip.
+
+**The first time you open it:** the app is not signed with a paid Apple developer certificate, so macOS blocks it once.
+
+1. Open the app. macOS says it can't be opened. Click **Done**.
+2. Go to **System Settings → Privacy & Security**, scroll down, and click **Open Anyway**.
+3. Confirm with your password or Touch ID. From then on it opens normally.
+
+On macOS 14 or earlier, right-click the app and choose **Open** instead.
 
 **Or build it yourself** (Apple silicon Mac, macOS 13 or later; needs only the Xcode Command Line Tools, `xcode-select --install`):
 
@@ -40,7 +54,7 @@ The FX2 stays on an older kit for now: its newer kits ask an NTSC or PAL questio
 ./build.sh
 ```
 
-The app lands in `build/Arcane Lantern Bridge.app`.
+The app lands in `build/Arcane Lantern Bridge.app`. The ready-made copy at the top of the project is left alone.
 
 ## Use it
 
@@ -57,6 +71,7 @@ Anything that talks to the camera asks for your Mac password, because macOS only
 
 ## How it works
 
+- `Arcane Lantern Bridge.app` is the ready-made app, built from the source here.
 - `Sources/main.swift` is the whole app (SwiftUI, one file).
 - `runner.sh` runs one action of a kit (download, check, apply, put back, update) and writes everything to a log the app shows under **Show log**.
 - `kit_check.py` decides whether a newer kit is one the app can drive.

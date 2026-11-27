@@ -15,6 +15,7 @@ Thanks for wanting to make this better. This app runs code that writes to a came
 3. **Say what changes on the camera.** If a change affects what is sent to a camera, or when, say so plainly in the pull request, and say which camera and firmware you tested it on. Changes to the Apply path need a test on a real camera before they are merged.
 4. **Show visual changes.** Add a before and after screenshot for anything that changes how the window looks.
 5. **Plain words.** Text in the app is written as short instructions a non-technical person can follow.
+6. **Leave the ready-made app alone.** `Arcane Lantern Bridge.app` at the top of the project is the built app people download. Don't change it in a pull request: nobody can review a built app, and this one asks for a Mac password. Pull requests that touch it are not merged. The maintainer rebuilds it from the merged source with `./build.sh --ready`.
 
 ## Building
 
