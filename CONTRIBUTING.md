@@ -11,7 +11,7 @@ Thanks for wanting to make this better. This app runs code that writes to a came
    ZVE1_DEMO=idle "build/Arcane Lantern Bridge.app/Contents/MacOS/ArcaneLanternBridge"
    ```
 
-   Modes: `idle`, `menu`, `mainmode`, `pal`, `palmenu`, `palconfirm`, `ran`, `ranmenu`, `ranconfirm`, `randone`, `stopped`, `stoppedearly`, `scanning`, `ready`, `confirm`, `question`, `run`, `replug`, `movieopen`, `movie`, `movieback`, `checking`, `done`, `doneeject`, `doneejected`, `donechecked`, `report`, `reportsaved`, `modedone`, `notready`, `update`, `updating`, `updatefail`, `updated`, `new`. Add `ZVE1_SNAPSHOT=/path/file.png` to save a picture of the window and quit.
+   Modes: `idle`, `menu`, `mainmode`, `pal`, `palmenu`, `palconfirm`, `ran`, `ranmenu`, `ranconfirm`, `randone`, `stopped`, `stoppedearly`, `scanning`, `ready`, `confirm`, `question`, `run`, `replug`, `movieopen`, `movie`, `movieback`, `checking`, `done`, `doneeject`, `doneejected`, `donechecked`, `report`, `reportsaved`, `modedone`, `notready`, `update`, `updating`, `updatefail`, `updated`, `new`, `newcam`, `newcamkit`. Add `ZVE1_SNAPSHOT=/path/file.png` to save a picture of the window and quit.
 
    There is also a self-test of the part that passes a mode and its answers to a kit. It runs the real code against a stand-in kit in a folder of its own, with no camera and no password, and writes one PASS or FAIL line per check:
 
@@ -41,6 +41,9 @@ The code avoids `@State` on purpose: its macro needs full Xcode, and the build m
 - **FX2:** its newer kits ask "NTSC or PAL", which the app now shows to the user. Nobody has run that on a camera.
 - **Launchers the app leaves out:** the FX2's `arm_open_gate` and `open_gate_fast` have their own logic, so they are not in the list.
 - **A7 IV and A7C II:** their kits use different launchers (4K and 5.7K variants) and are not in the app yet.
+- **A1, A1 II, A7 III and A7C:** not in the app yet. The A1 kit asks its two questions in two places, which the app's check refuses as written; the A1 II and A7 III kits have test launchers only; the A7C kit has no Mac launchers.
+- **Test launchers with `--movie-check`** (A6700, A7R V, A9 III, ZV-E10 II): held back, because the app adds `--no-movie-session` to run the closing check itself and the kits refuse the two together. The A7R V and A9 III kits ask for `test0` first, so offering these tests matters there.
+- **A7R V, A9 III and ZV-E10 II:** added on 30 November 2026 and marked untested on the camera by the kits' author. Nobody has run them on a camera through this app.
 - **Clip checker:** read the newest clips off the card and flag any that came out letterboxed.
 
 ## Reporting a problem

@@ -8,10 +8,24 @@ launcher the app can offer is exactly two lines of shell under its comments:
     cd "$(dirname "$0")" || exit 1
     exec "$PWD/run.sh" apply <command> [--options] "$@"
 
+or, in the kits from 29 Nov 2026 on (A7R V, A9 III, ZV-E10 II), the same run line between lines that only print the
+kit's version and pass the exit status on:
+
+    VERSION="0.2"
+    printf '<the escape code that names the Terminal window>' "<name> - kit $VERSION"
+    echo "==== <name>, kit $VERSION: ... ===="
+    cd "$(dirname "$0")" || exit 1
+    "$PWD/run.sh" apply <command> [--options] "$@"
+    rc=$?
+    echo "(<name>, kit $VERSION, finished)"
+    exit $rc
+
 Anything else (a launcher with its own logic, one that goes through the read-only runner, a check) is left out. For each
 mode this records the kit author's own one-line description, the date the launcher was added (from the kit's history),
 its matching put back when the kit names one, and whether the mode's own practice run (--dry-run, no camera) passes.
-Nothing here talks to a camera, and the launchers themselves are only read, never run.
+A launcher whose comments say "UNTESTED ON A <camera>" is a mode that has not run on a camera; when the main launcher
+says so, the list as a whole is marked untested. Nothing here talks to a camera, and the launchers themselves are only
+read, never run.
 
 --list prints the modes without practice runs or writing a file (for looking at a kit by hand).
 """
@@ -25,9 +39,16 @@ import subprocess
 import sys
 from pathlib import Path
 
-SCANNER = 3                                     # raise when what is written changes: the app then scans again
+SCANNER = 4                                     # raise when what is written changes: the app then scans again
 EXEC = re.compile(r'^exec\s+"\$PWD/run\.sh"\s+(.*?)\s*"\$@"$')
+RUN = re.compile(r'^"\$PWD/run\.sh"\s+(.*?)\s*"\$@"$')
 CD = 'cd "$(dirname "$0")" || exit 1'
+# The longer form's other lines. What they print is plain text: the kit's version is the only thing filled in.
+VERSION = re.compile(r'^VERSION="[0-9A-Za-z.]{1,12}"$')
+SAYS = r'"(?:[^"`\\$]|\$VERSION)*"'
+WINDOW_TITLE = re.compile(r"^printf '\\033\]0;%s\\007' " + SAYS + "$")
+ECHO = re.compile("^echo " + SAYS + "$")
+UNTESTED = re.compile(r"\bUNTESTED ON AN? \S")
 WORD = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 FLAG = re.compile(r"^--[a-z0-9][a-z0-9-]*$")
 SIZE = re.compile(r"^(\d{3,4})x(\d{3,4})$")
@@ -41,26 +62,32 @@ PLAN = re.compile(r"^\s*\d+\.\s+(\S+)\s.*\(library ([0-9a-f]{8,})\.\.\.\)\s*$", 
 
 
 def launcher(path):
-    """(description, [command, option, ...]) for a launcher of the plain two-line kind, else None."""
-    said, code = "", []
+    """(description, [command, option, ...], untested) for a launcher of one of the two plain kinds, else None.
+    untested: its comments say the kit's author has not tried it on the camera."""
+    said, code, untested = "", [], False
     for line in path.read_text(encoding="utf8", errors="replace").splitlines():
         line = line.strip()
         if line.startswith("#!") or not line:
             continue
         if line.startswith("#"):
+            untested = untested or bool(UNTESTED.search(line))
             if not said and not code:
                 said = line.lstrip("#").strip()
             continue
         code.append(line)
-    if len(code) != 2 or code[0] != CD:
+    if len(code) == 2 and code[0] == CD:
+        m = EXEC.match(code[1])
+    elif (len(code) == 8 and VERSION.match(code[0]) and WINDOW_TITLE.match(code[1]) and ECHO.match(code[2]) and code[3] == CD
+          and code[5] == "rc=$?" and ECHO.match(code[6]) and code[7] == "exit $rc"):
+        m = RUN.match(code[4])
+    else:
         return None
-    m = EXEC.match(code[1])
     if not m:
         return None
     words = m.group(1).split()
     if len(words) < 2 or words[0] != "apply" or not WORD.match(words[1]) or not all(FLAG.match(w) for w in words[2:]):
         return None
-    return CAMERA.sub("", said), words[1:]
+    return CAMERA.sub("", said), words[1:], untested
 
 
 def tokens(name):
@@ -166,11 +193,12 @@ def main():
     kit = Path(a.kit)
     script = kit / "windows" / "tools" / "camera_tests" / "CT6_memory_read_check" / ("%s_apply.py" % a.prefix)
     script_text = script.read_text(encoding="utf8", errors="replace") if script.is_file() else ""
-    found = {}
+    found, untested = {}, {}
     for path in sorted((kit / "macos").glob("*.command")):
         got = launcher(path)
         if got:
-            found[path.stem] = got
+            found[path.stem] = got[:2]
+            untested[path.stem] = got[2]
 
     backs = {n: w for n, (_s, w) in found.items() if "putback" in n or "putback" in w[0]}
     applies = {n: v for n, v in found.items() if n not in backs and not n.endswith("_check") and not v[1][0].endswith("-check")}
@@ -205,7 +233,7 @@ def main():
             "id": name, "command": words[0], "flags": words[1:], "says": said, "main": is_main,
             "title": title or ("Open gate" if name.startswith("open_gate") else name.replace("_", " ").capitalize()),
             "openGate": name.startswith("open_gate"), "width": width, "height": height,
-            "notRun": bool(NOT_RUN.search(said)),
+            "notRun": bool(NOT_RUN.search(said)) or untested[name],
             # A mode for cameras set to PAL: its launcher is named so, takes --pal, or says so.
             "region": "pal" if (any(re.match(r"^pal\d*$", t) for t in name.split("_")) or "--pal" in words
                                 or re.search(r"\bset to PAL\b|\bPAL only\b", said, re.I)) else None,
@@ -215,7 +243,12 @@ def main():
             "toggles": sorted(toggles), "closing": False, "ok": True, "why": None, "fingerprint": None,
         })
 
+    # The kit as a whole has not been tried on the camera: its main launcher says so.
+    kit_untested = bool(untested.get(main_name))
+
     if a.list:
+        if kit_untested:
+            print("The kit's author says it is untested on this camera.")
         for m in modes:
             print("%-40s %-28s %s%s%s  %s" % (m["id"], " ".join([m["command"]] + m["flags"]), (m["added"] or "no date")[:10],
                                               "  NOT RUN" if m["notRun"] else "", "  PAL" if m["region"] else "", m["title"]))
@@ -246,7 +279,7 @@ def main():
         head = subprocess.run(["/usr/bin/git", "-C", str(kit), "rev-parse", "HEAD"], capture_output=True, text=True, timeout=30).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         head = ""
-    result = {"scanner": SCANNER, "commit": head, "questions": questions(script), "modes": modes}
+    result = {"scanner": SCANNER, "commit": head, "questions": questions(script), "untested": kit_untested, "modes": modes}
     out = Path(a.out)
     tmp = out.with_suffix(".tmp")
     tmp.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf8")

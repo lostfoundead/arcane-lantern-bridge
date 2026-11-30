@@ -15,6 +15,9 @@ struct Camera: Identifiable, Hashable {
     let firmware: String
     let commit: String
     var detail = "Records the full sensor area"
+    /// The kit at `commit` says in its own launchers that its author has not tried it on this camera. Used until the
+    /// kit is on this Mac and read; from then on the kit in use says it itself (KitModes.untested).
+    var untested = false
     var repo: String { "ArcaneLantern/\(id)-open-gate-test" }
     /// The kit's own page: what works, what to avoid, what is still untested.
     var page: URL { URL(string: "https://github.com/\(repo)#readme")! }
@@ -31,6 +34,14 @@ let cameras: [Camera] = [
     // FX2: this is the last kit that asks only the two usual questions. Newer FX2 kits also ask "NTSC or PAL"; the app
     // shows such a question to the user (see Model.question), so they arrive as an ordinary kit update.
     Camera(id: "fx2", name: "FX2", prefix: "fx2", firmware: "1.01", commit: "3ab06831c2b8d8d71e116c098d9bfa4cc697e113"),
+    // Added 30 Nov 2026. Each of these kits says "UNTESTED ON" its camera in every launcher, and its launchers are of
+    // the longer form (see kit_modes.py). Read and practice-run with no camera; not run on a camera by anyone here.
+    Camera(id: "a7rv", name: "A7R V", prefix: "a7r5", firmware: "4.00", commit: "290a478272b15c9f614bae4e59bc364b7a7d0819",
+           untested: true),
+    Camera(id: "a9iii", name: "A9 III", prefix: "a9m3", firmware: "4.00", commit: "9f2a8194eb93461686cf405c6ee2e300b632b805",
+           untested: true),
+    Camera(id: "zve10ii", name: "ZV-E10 II", prefix: "zve10m2", firmware: "1.02", commit: "8c0920deaf6604b3327825cd67d28caf9a50b006",
+           untested: true),
 ]
 
 /// One mode of a kit, as kit_modes.py read it from the kit's own Mac launcher (macos/<id>.command).
@@ -130,6 +141,8 @@ struct KitModes: Codable {
     /// Every question the kit's apply script can ask, as written in the script.
     var questions: [String]
     var modes: [KitMode]
+    /// The kit's main launcher says its author has not tried the kit on this camera ("UNTESTED ON A ...").
+    var untested: Bool? = nil
 }
 
 /// The modes added to a kit on one day. The newest group is marked new when there is an older one beside it.
@@ -346,7 +359,9 @@ final class Model: ObservableObject {
     /// A question from the kit that the app has no answer for: shown to the user as the kit wrote it.
     @Published var question: String?
     let answerBox = AnswerBox()
-    static let scanner = 3                       // the version of kit_modes.py's output this app reads
+    static let scanner = 4                       // the version of kit_modes.py's output this app reads
+    /// What the kit in use says about itself, by camera id: untested on this camera or not. Empty until it is read.
+    @Published var kitUntested: [String: Bool] = [:]
     private var kitQuestions: [String: [String]] = [:]
     private var kitCommit: [String: String] = [:]
     private var scanTried: Set<String> = []      // kit versions already read once in this session
@@ -490,6 +505,29 @@ final class Model: ObservableObject {
                 }
             }
             if mode == "mainmode" { chosen["zve1"] = "open_gate_apply" }
+            if mode == "newcam" || mode == "newcamkit" {
+                // A camera whose kit says it is untested on that camera. newcam: before the download. newcamkit: the
+                // kit is on this Mac and read, with sample modes as kit_modes.py lists them for the A7R V kit of 29 Nov.
+                let cam = cameras.first { $0.id == "a7rv" } ?? cameras[0]
+                camera = cam
+                usb = .none
+                if mode == "newcamkit" {
+                    installed.insert(cam.id)
+                    typedFirmware[cam.id] = cam.firmware
+                    let have = String(repeating: "c", count: 40)
+                    kits[cam.id] = KitInfo(installed: have, installedDate: day(29), latest: have, latestDate: day(29), checkedAt: Date())
+                    let one = { (id: String, flags: [String], title: String, main: Bool) -> KitMode in
+                        var m = KitMode.builtin(cam)
+                        m.id = id; m.flags = flags; m.title = title; m.main = main; m.notRun = true
+                        m.added = ISO8601DateFormatter().string(from: day(29)!); m.closing = false
+                        if !main { m.toggles = [] }
+                        return m
+                    }
+                    modes[cam.id] = [one("open_gate_apply", [], "Open gate", true), one("open_gate_apply_rate30", ["--rate30"], "Rate30", false),
+                                     one("open_gate_apply_real_rows", ["--real-rows"], "Real rows", false)]
+                    kitUntested[cam.id] = true
+                }
+            }
             if mode == "scanning" { modes["zve1"] = []; scanning = "zve1" }
             if mode == "question" {
                 running = .apply; status = "Apply: running"
@@ -648,6 +686,19 @@ final class Model: ObservableObject {
     /// The kit's author says the mode has not run on a camera, and nobody has shown otherwise.
     func notRunYet(_ m: KitMode) -> Bool { m.notRun && !hasRun(m) }
 
+    /// Said once on the camera's page when the kit's author has not tried the kit on this camera. The kit in use says
+    /// so itself once it is on this Mac and read; before that, what the app's built-in version of the kit says.
+    var notTested: String? {
+        guard kitUntested[camera.id] ?? camera.untested else { return nil }
+        return "Not tested on \(Self.article(camera.name)) \(camera.name) yet, says the kit's author."
+    }
+
+    /// "an" before a name whose first letter is said with a vowel sound (A7R V, FX3), "a" otherwise (ZV-E10 II).
+    static func article(_ name: String) -> String {
+        guard let first = name.uppercased().first else { return "a" }
+        return "AEFHILMNORSX".contains(first) ? "an" : "a"
+    }
+
     /// For a mode nobody has run: which modes are known to work on this camera, where the app knows.
     func onlyMainWorks(_ m: KitMode) -> String? {
         guard !m.main, notRunYet(m), problem(m) == nil, KnownProblem.mainModeWorks.contains(camera.id),
@@ -680,12 +731,14 @@ final class Model: ObservableObject {
            let file = try? JSONDecoder().decode(KitModes.self, from: data),
            file.scanner == Self.scanner, file.commit == head, file.modes.allSatisfy(Self.runnable) {
             modes[c.id] = file.modes
+            kitUntested[c.id] = file.untested ?? false
             kitQuestions[c.id] = file.questions
             kitCommit[c.id] = head
             chosen[c.id] = UserDefaults.standard.string(forKey: "mode.\(c.id).\(head)")
             return
         }
         modes[c.id] = []
+        kitUntested[c.id] = nil
         kitQuestions[c.id] = nil
         kitCommit[c.id] = nil
         chosen[c.id] = nil
@@ -2081,6 +2134,34 @@ extension Model {
                 }
             }
 
+            // 12b. The cameras added on 30 Nov, and what the app says about a kit its author has not tried on the camera.
+            let added = ["a7rv": ("A7R V", "a7r5", "4.00"), "a9iii": ("A9 III", "a9m3", "4.00"), "zve10ii": ("ZV-E10 II", "zve10m2", "1.02")]
+            check("new cameras: A7R V, A9 III and ZV-E10 II are listed after the earlier seven, each with its kit's own names",
+                  cameras.count == 10 && cameras.suffix(3).map(\.id) == ["a7rv", "a9iii", "zve10ii"]
+                  && cameras.suffix(3).allSatisfy { c in added[c.id].map { $0.0 == c.name && $0.1 == c.prefix && $0.2 == c.firmware } ?? false },
+                  cameras.map(\.id).joined(separator: " "))
+            check("new cameras: every camera's kit version is a full commit id, and no two cameras share an id or a kit",
+                  cameras.allSatisfy { $0.commit.count == 40 && $0.commit.allSatisfy(\.isHexDigit) }
+                  && Set(cameras.map(\.id)).count == cameras.count && Set(cameras.map(\.repo)).count == cameras.count)
+            let before = camera
+            check("not tested: the ZV-E1 carries no such line", notTested == nil, notTested ?? "")
+            var said: [String] = []
+            for c in cameras.suffix(3) { camera = c; said.append(notTested ?? "no line") }
+            check("not tested: said for each new camera before its kit is read",
+                  said == ["Not tested on an A7R V yet, says the kit's author.", "Not tested on an A9 III yet, says the kit's author.",
+                           "Not tested on a ZV-E10 II yet, says the kit's author."], said.joined(separator: " / "))
+            camera = cameras[cameras.count - 3]
+            kitUntested[camera.id] = false
+            check("not tested: gone once the kit in use no longer says so", notTested == nil)
+            kitUntested[camera.id] = nil
+            camera = before
+            kitUntested[before.id] = true
+            check("not tested: said for any camera whose kit in use says so", notTested == "Not tested on a ZV-E1 yet, says the kit's author.", notTested ?? "no line")
+            kitUntested[before.id] = nil
+            check("not tested: an older modes file without the word reads as not said",
+                  ((try? JSONDecoder().decode(KitModes.self, from: Data(#"{"scanner":4,"commit":"x","questions":[],"modes":[]}"#.utf8)))?.untested ?? false) == false
+                  && (try? JSONDecoder().decode(KitModes.self, from: Data(#"{"scanner":4,"commit":"x","questions":[],"untested":true,"modes":[]}"#.utf8)))?.untested == true)
+
             // 13. With ALB_MODES_FILE=<a modes.json written by kit_modes.py>: the app reads it, groups it and picks a mode.
             if let path = ProcessInfo.processInfo.environment["ALB_MODES_FILE"] {
                 let file = (try? Data(contentsOf: URL(fileURLWithPath: path))).flatMap { try? JSONDecoder().decode(KitModes.self, from: $0) }
@@ -2092,7 +2173,8 @@ extension Model {
                         lines.append("      " + (g.date.map { (g.new ? "New · added " : "Added ") + Self.day($0) } ?? "In this kit")
                                      + ": " + g.modes.map { rowName($0) + ($0.notRun ? " (not run yet)" : "") }.joined(separator: " | "))
                     }
-                    lines.append("      title: " + (allOpenGate ? "Choose an open gate mode" : "Choose a mode") + "   picked first: " + rowName(mode))
+                    lines.append("      title: " + (allOpenGate ? "Choose an open gate mode" : "Choose a mode") + "   picked first: " + rowName(mode)
+                                 + "   kit says untested: " + (file.untested == true ? "yes" : "no"))
                     lines.append("      not run yet: " + (offered.filter { notRunYet($0) }.map { rowName($0) }.joined(separator: " | ").nilIfEmpty ?? "none")
                                  + "   has run: " + (offered.filter { hasRun($0) }.map { rowName($0) }.joined(separator: " | ").nilIfEmpty ?? "none"))
                     lines.append("      PAL modes: " + (offered.filter(\.forPAL).map { rowName($0) }.joined(separator: " | ").nilIfEmpty ?? "none"))
@@ -2773,7 +2855,20 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 6) {
             headerRow
             if m.isInstalled, let k = m.kits[m.camera.id] { kitLine(k) }
+            if let line = m.notTested { notTestedLine(line).padding(.top, 6) }
         }
+    }
+
+    /// The kit's author has not tried this kit on the camera: said once, above everything else on the camera's page.
+    func notTestedLine(_ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle").font(.system(size: 12))
+            Text(text).font(.system(size: 12.5)).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(Theme.warn)
+        .padding(.horizontal, 12).padding(.vertical, 9)
+        .background(Theme.warn.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
     }
 
     var headerRow: some View {

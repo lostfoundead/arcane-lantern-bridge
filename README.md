@@ -18,7 +18,7 @@ You pick your camera, follow four steps, and the app runs the kit for you: it ch
 ## What it does
 
 - **Four steps, top to bottom.** Confirm the firmware version, get the camera ready, choose a mode, run.
-- **The kit's own modes.** Step 3 lists the modes the kit offers, read from the kit itself, under the day each was added. New modes show up after a kit update, with no new version of the app. A mode the kit's author has not run on a camera says so, and a mode for cameras set to PAL is labelled.
+- **The kit's own modes.** Step 3 lists the modes the kit offers, read from the kit itself, under the day each was added. New modes show up after a kit update, with no new version of the app. A mode the kit's author has not run on a camera says so, and a mode for cameras set to PAL is labelled. A kit its author has not tried on the camera at all says so at the top of that camera's page.
 - **Check before Apply.** Apply stays locked until the kit's read-only Check says the camera is READY.
 - **Sees the cable.** The app shows whether the camera is connected as a USB drive, and prompts you whenever the cable has to come out and go back in. A step is only ticked when the Mac has seen it happen.
 - **Reports for the kit's author.** **Send a report** saves one file (the app's log and the kit's own records) and opens the kit's issues page with a summary ready to paste. The app sends nothing itself.
@@ -41,6 +41,9 @@ You pick your camera, follow four steps, and the app runs the kit for you: it ch
 | --- | --- | --- |
 | ZV-E1 (firmware 2.02) | [zve1-open-gate-test](https://github.com/ArcaneLantern/zve1-open-gate-test) | Tested on an NTSC camera: Check, Apply, the camera's own check, and recorded clips in two modes: 3840 × 2560, and 4224 × 2816 at 300 Mbps |
 | A7S III, FX3, FX30, FX6, A6700, FX2 | [ArcaneLantern's repositories](https://github.com/orgs/ArcaneLantern/repositories) | Not run on a camera with this app. Their kits have the layout the app expects and pass its no-camera checks |
+| A7R V (firmware 4.00), A9 III (firmware 4.00), ZV-E10 II (firmware 1.02) | [ArcaneLantern's repositories](https://github.com/orgs/ArcaneLantern/repositories) | Added 30 November 2026. **The kits' author marks each of these kits as untested on its camera**, and the app says so at the top of that camera's page. Not run on a camera with this app either. The kits download, and their open-gate modes pass the app's no-camera checks |
+
+The A7R V and A9 III kits ask their owners to run a first test (`test0`) before the open gate. The app does not offer those test launchers yet (see Modes below), so run them from the kit itself, in Terminal, as the kit's own page describes.
 
 The FX2 starts on an older kit. Its newer kits ask an extra question (NTSC or PAL); the app shows a question like that to you and passes on what you type, so they arrive as an ordinary kit update.
 
@@ -103,8 +106,10 @@ If anything fails, the current kit stays and the app says why. After an update, 
 
 Every kit ships one Mac launcher per mode in its `macos` folder. After a download or an update the app reads them (`kit_modes.py`, about a quarter of a minute, no camera):
 
-- Only launchers of the plain kind are offered: one line that hands a command to the kit's own apply script. A launcher with its own logic is left out.
+- Only launchers of the plain kind are offered: one line that hands a command to the kit's own apply script. Newer kits put that line between a few lines that print the kit's version; those are read too. A launcher with its own logic is left out.
 - Each mode's own practice run (`--dry-run`) has to pass before the mode is listed.
+- A kit's test launchers that pass `--movie-check` (the A6700, A7R V, A9 III and ZV-E10 II kits have them) are not offered yet: the app runs the closing movie-mode check itself, and those launchers refuse the option the app uses for that. The app says how many modes it holds back.
+- A launcher whose comments say "UNTESTED ON" its camera is listed as not run yet. When the kit's main launcher says so, the camera's page says the kit is not tested on that camera.
 - The date beside a mode is the day its launcher was added to the kit, from the kit's history.
 - **Put back** runs the put back the kit names for the picked mode. Where the kit names none, the button is off and a 10-second battery pull is the way back.
 - The kit's read-only check knows the main mode only. After any other mode the done card says the steps passed and that the closing check can't confirm it.
