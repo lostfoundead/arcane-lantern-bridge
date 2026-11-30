@@ -11,7 +11,15 @@ Thanks for wanting to make this better. This app runs code that writes to a came
    ZVE1_DEMO=idle "build/Arcane Lantern Bridge.app/Contents/MacOS/ArcaneLanternBridge"
    ```
 
-   Modes: `idle`, `ready`, `confirm`, `run`, `replug`, `movie`, `checking`, `done`, `notready`, `update`, `updating`, `updatefail`, `updated`, `new`. Add `ZVE1_SNAPSHOT=/path/file.png` to save a picture of the window and quit.
+   Modes: `idle`, `menu`, `mainmode`, `pal`, `palmenu`, `palconfirm`, `ran`, `ranmenu`, `ranconfirm`, `randone`, `stopped`, `stoppedearly`, `scanning`, `ready`, `confirm`, `question`, `run`, `replug`, `movieopen`, `movie`, `movieback`, `checking`, `done`, `doneeject`, `doneejected`, `donechecked`, `report`, `reportsaved`, `modedone`, `notready`, `update`, `updating`, `updatefail`, `updated`, `new`. Add `ZVE1_SNAPSHOT=/path/file.png` to save a picture of the window and quit.
+
+   There is also a self-test of the part that passes a mode and its answers to a kit. It runs the real code against a stand-in kit in a folder of its own, with no camera and no password, and writes one PASS or FAIL line per check:
+
+   ```bash
+   ALB_SELFTEST=/tmp/selftest.txt "build/Arcane Lantern Bridge.app/Contents/MacOS/ArcaneLanternBridge"
+   ```
+
+   To see which modes the app would list for a kit you have cloned: `python3 kit_modes.py --kit <kit folder> --prefix zv --list`.
 3. **Say what changes on the camera.** If a change affects what is sent to a camera, or when, say so plainly in the pull request, and say which camera and firmware you tested it on. Changes to the Apply path need a test on a real camera before they are merged.
 4. **Show visual changes.** Add a before and after screenshot for anything that changes how the window looks.
 5. **Plain words.** Text in the app is written as short instructions a non-technical person can follow.
@@ -29,8 +37,9 @@ The code avoids `@State` on purpose: its macro needs full Xcode, and the build m
 
 ## Good first things to work on
 
-- **FX2:** newer FX2 kits ask "NTSC or PAL". The app needs a way to ask the user and pass `--ntsc` or `--pal`.
-- **Other cameras:** the A7S III, FX3, FX30, FX6 and A6700 kits have not been run on a camera through this app. Reports are welcome.
+- **Modes nobody has run:** on the ZV-E1 only the main mode and 4224 × 2816 at 300 Mbps have been run on a camera through this app, both on an NTSC camera. Reports on any other mode or camera are welcome: **Send a report** in the app packs what is needed.
+- **FX2:** its newer kits ask "NTSC or PAL", which the app now shows to the user. Nobody has run that on a camera.
+- **Launchers the app leaves out:** the FX2's `arm_open_gate` and `open_gate_fast` have their own logic, so they are not in the list.
 - **A7 IV and A7C II:** their kits use different launchers (4K and 5.7K variants) and are not in the app yet.
 - **Clip checker:** read the newest clips off the card and flag any that came out letterboxed.
 

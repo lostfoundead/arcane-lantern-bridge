@@ -17,24 +17,34 @@ You pick your camera, follow four steps, and the app runs the kit for you: it ch
 
 ## What it does
 
-- **Four steps, top to bottom.** Confirm the firmware version, get the camera ready, choose features, run.
+- **Four steps, top to bottom.** Confirm the firmware version, get the camera ready, choose a mode, run.
+- **The kit's own modes.** Step 3 lists the modes the kit offers, read from the kit itself, under the day each was added. New modes show up after a kit update, with no new version of the app. A mode the kit's author has not run on a camera says so, and a mode for cameras set to PAL is labelled.
 - **Check before Apply.** Apply stays locked until the kit's read-only Check says the camera is READY.
-- **Sees the cable.** The app shows whether the camera is connected as a USB drive, and prompts you whenever the cable has to come out and go back in.
+- **Sees the cable.** The app shows whether the camera is connected as a USB drive, and prompts you whenever the cable has to come out and go back in. A step is only ticked when the Mac has seen it happen.
+- **Reports for the kit's author.** **Send a report** saves one file (the app's log and the kit's own records) and opens the kit's issues page with a summary ready to paste. The app sends nothing itself.
+- **Ejects the camera for you.** The last card has an **Eject camera** button, so unplugging doesn't bring up macOS's "not ejected properly" warning.
 - **Plain-words results.** A done card says when you can unplug. A NOT READY result says why (for example "half-applied from an earlier Apply") and what to do.
+- **Says why a run stopped.** If the kit stops partway, a card gives the reason in plain words (a PAL mode on an NTSC camera, a camera that would not switch to service mode, a Mac still using the memory card), what is left in the camera, and the way back.
 - **Kit updates, tested first.** The app checks GitHub for a newer kit and only switches to it if it passes a set of no-camera tests (see [Kit updates](#kit-updates)).
 
 | Confirm and apply | Done | Kit update available |
 | --- | --- | --- |
 | ![The Apply card](docs/apply.png) | ![The done card](docs/done.png) | ![The update line](docs/update.png) |
 
+| The kit's modes | A run that stopped | A report for the kit's author |
+| --- | --- | --- |
+| ![The mode list](docs/modes.png) | ![The stopped card](docs/stopped.png) | ![The report card](docs/report.png) |
+
 ## Cameras
 
 | Camera | Kit | Status with this app |
 | --- | --- | --- |
-| ZV-E1 (firmware 2.02) | [zve1-open-gate-test](https://github.com/ArcaneLantern/zve1-open-gate-test) | Tested on a camera: Check, Apply, the closing movie-mode check, and a recorded 3840 × 2560 clip |
+| ZV-E1 (firmware 2.02) | [zve1-open-gate-test](https://github.com/ArcaneLantern/zve1-open-gate-test) | Tested on an NTSC camera: Check, Apply, the camera's own check, and recorded clips in two modes: 3840 × 2560, and 4224 × 2816 at 300 Mbps |
 | A7S III, FX3, FX30, FX6, A6700, FX2 | [ArcaneLantern's repositories](https://github.com/orgs/ArcaneLantern/repositories) | Not run on a camera with this app. Their kits have the layout the app expects and pass its no-camera checks |
 
-The FX2 stays on an older kit for now: its newer kits ask an NTSC or PAL question the app does not answer yet.
+The FX2 starts on an older kit. Its newer kits ask an extra question (NTSC or PAL); the app shows a question like that to you and passes on what you type, so they arrive as an ordinary kit update.
+
+Two ZV-E1 modes have been run on a camera with this app, both on an NTSC camera: the main mode (3840 × 2560), and 4224 × 2816 at 300 Mbps with the kit of 29 November 2026 (SteadyShot off, a short clip). Every other mode in the list is offered because its own no-camera practice run passes, not because anyone has tried it here.
 
 ## Get it
 
@@ -60,8 +70,8 @@ The app lands in `build/Arcane Lantern Bridge.app`. The ready-made copy at the t
 
 1. **Confirm the firmware version.** Look it up on the camera before you connect it (Menu → Setup → Version). The camera's screen is off while it is plugged in.
 2. **Get the camera ready.** Battery out for 10 seconds, back in, on in Stills mode, USB mode set to Mass Storage, then connect it.
-3. **Choose features.** Open gate.
-4. **Run.** Click **Check camera**. When it says READY, click **Apply** and follow the prompts. At the end the app asks you to switch to movie mode for one last read-only check, then shows a done card.
+3. **Choose a mode.** The list has the kit's modes, newest first, and the newest is selected when the list arrives, so check which one is shown. The kit's main mode is always in it. A mode marked "Not run yet" is one its author has not tried on a camera. A mode marked "PAL cameras" is for a camera set to PAL: on an NTSC camera, pick one without PAL in its name.
+4. **Run.** Click **Check camera**. When it says READY, click **Apply** and follow the prompts. When the last step passes, the app shows a done card: eject, unplug, switch to movie mode and record. The camera's own check in movie mode is an optional extra on that card.
 
 While open gate is on, keep the camera switched on, record at 24p only, and don't play open-gate clips back on the camera: playback may crash or freeze it.
 
@@ -75,18 +85,30 @@ Anything that talks to the camera asks for your Mac password, because macOS only
 - `Sources/main.swift` is the whole app (SwiftUI, one file).
 - `runner.sh` runs one action of a kit (download, check, apply, put back, update) and writes everything to a log the app shows under **Show log**.
 - `kit_check.py` decides whether a newer kit is one the app can drive.
+- `kit_modes.py` reads the kit's modes for step 3 (see [Modes](#modes)).
 - `reconnect_test.py` is a read-only test of whether the camera reconnects by itself between sessions.
 - Kits and results live in `~/Library/Application Support/ArcaneLanternBridge/cameras/<camera>/kit`.
 
 ### Kit updates
 
-The app answers the kit's questions for you (the firmware version, then a typed YES). A newer kit that asked something different would get the wrong answers, so the app never just takes the newest one. **Update kit** downloads it beside the current kit and switches only if all of this passes, with no camera involved:
+The app answers two of the kit's questions for you: the firmware version you typed, then the typed YES after you confirm. Any other question a kit asks is shown to you as the kit wrote it, and what you type is passed on unchanged. A newer kit that dropped one of the two, or asked something the app could not show, would go wrong, so the app never just takes the newest one. **Update kit** downloads it beside the current kit and switches only if all of this passes, with no camera involved:
 
 1. it is still for the firmware the app expects;
-2. it asks the same two questions, and still has the commands the app uses;
+2. it still asks for the firmware version and for one YES before a write, asks nothing the app could not show you, and still has the commands the app uses;
 3. the kit's own practice run and self-test pass.
 
 If anything fails, the current kit stays and the app says why. After an update, Apply locks again until a fresh Check says READY.
+
+### Modes
+
+Every kit ships one Mac launcher per mode in its `macos` folder. After a download or an update the app reads them (`kit_modes.py`, about a quarter of a minute, no camera):
+
+- Only launchers of the plain kind are offered: one line that hands a command to the kit's own apply script. A launcher with its own logic is left out.
+- Each mode's own practice run (`--dry-run`) has to pass before the mode is listed.
+- The date beside a mode is the day its launcher was added to the kit, from the kit's history.
+- **Put back** runs the put back the kit names for the picked mode. Where the kit names none, the button is off and a 10-second battery pull is the way back.
+- The kit's read-only check knows the main mode only. After any other mode the done card says the steps passed and that the closing check can't confirm it.
+- The app carries a short list of what owners have found with one exact version of a mode: known to freeze, or run on a camera. Each entry is tied to the mode's steps, so it stops applying by itself when the kit's author changes the mode.
 
 ### A note on macOS 27
 

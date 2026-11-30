@@ -2,13 +2,15 @@
 
   kit_check.py --kit <kit folder> --prefix zv --firmware 2.02
 
-The app answers the kit's questions for the user (the firmware version, then a typed YES) and passes it a fixed set of
-commands. A newer kit that asks something else, targets another firmware, or drops a command would get the wrong
-answers, so the app only switches to a kit that passes every check here:
+The app answers two of the kit's questions for the user (the firmware version typed in its window, then the typed YES
+after its own confirmation) and shows any other question to the user as the kit wrote it. A newer kit that drops one of
+the two, targets another firmware, drops a command, or asks something the app could not show would go wrong, so the app
+only switches to a kit that passes every check here:
 
   1. the scripts the app runs are there (<prefix>_run.py, <prefix>_apply.py, macos/requirements.txt)
   2. the kit is for the firmware the app expects
-  3. <prefix>_apply.py asks exactly two questions, the firmware version and then YES, and <prefix>_run.py asks none
+  3. <prefix>_apply.py asks for the firmware version once and then for one YES before a write, every question it asks
+     is plain text the app can recognise, and <prefix>_run.py asks none
   4. the commands and options the app passes are still there
 
 Prints "@@ step 2" when the firmware matches and "@@ step 3" when the questions and commands match (step 1 is the
@@ -59,6 +61,11 @@ def questions(tree):
     return [text for _line, _col, text in sorted(found)]
 
 
+def write_yes(question):
+    """The one question the app answers YES to, after its own confirmation: the typed YES before a write."""
+    return "YES" in question and ("write" in question.lower() or "memory" in question.lower())
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--kit", required=True)
@@ -85,11 +92,15 @@ def main():
     print("@@ step 2", flush=True)
 
     asked = questions(apply_tree)
-    ok = len(asked) == 2 and "firmware" in asked[0].lower() and "YES" in asked[1]
-    if not ok:
-        extra = [q.strip() for q in asked if "firmware" not in q.lower() and "YES" not in q]
-        what = 'it now also asks "%s"' % extra[0] if extra else "it asks %d questions, not the two the app answers" % len(asked)
-        fail("the new kit asks different questions (%s)." % what)
+    firmware_at = [i for i, q in enumerate(asked) if "firmware" in q.lower()]
+    yes_at = [i for i, q in enumerate(asked) if write_yes(q)]
+    if len(firmware_at) != 1 or len(yes_at) != 1 or firmware_at[0] > yes_at[0]:
+        fail("the new kit no longer asks for the firmware version and then one typed YES, which is how the app confirms a write.")
+    # Any other question goes to the user as the kit wrote it, so the app has to be able to recognise it when it is
+    # asked: a plain piece of text that does not end on an empty line.
+    if any(q == "?" or not q.split("\n")[-1].strip() for q in asked):
+        fail("the new kit asks a question the app cannot read ahead of time, so it could not show it to you.")
+    others = [q.strip() for i, q in enumerate(asked) if i not in (firmware_at[0], yes_at[0])]
     if questions(run_tree):
         fail("the new kit's check now asks a question the app does not answer.")
     for text, name, needed in ((apply_text, apply_py.name, ("--dry-run", '"apply"', '"putback"')),
@@ -97,7 +108,8 @@ def main():
         for word in needed:
             if word not in text and word.replace('"', "'") not in text:
                 fail("the new kit's %s no longer has %s, which the app uses." % (name, word.strip('"')))
-    print("Questions: the firmware version, then YES. Commands: all there.")
+    more = " and %d more that the app will show you (%s)" % (len(others), "; ".join('"%s"' % q for q in others)) if others else ""
+    print("Questions: the firmware version, then YES%s. Commands: all there." % more)
     print("@@ step 3", flush=True)
 
 

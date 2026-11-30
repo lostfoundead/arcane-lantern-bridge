@@ -28,9 +28,117 @@ let cameras: [Camera] = [
     Camera(id: "fx30", name: "FX30", prefix: "fx30", firmware: "6.01", commit: "f1d07a871948cca47458198ac51e152cdc549a66"),
     Camera(id: "fx6", name: "FX6", prefix: "fx6", firmware: "6.02", commit: "6259cd107eaf7817c3550ef656e48bcc2a24b031"),
     Camera(id: "a6700", name: "A6700", prefix: "a6700", firmware: "2.00", commit: "70b65d39a402495b817e37a8b2ced14c0d7a80c1"),
-    // FX2: held at this commit on purpose. Newer FX2 kits ask an extra NTSC or PAL question that this app does not answer yet.
+    // FX2: this is the last kit that asks only the two usual questions. Newer FX2 kits also ask "NTSC or PAL"; the app
+    // shows such a question to the user (see Model.question), so they arrive as an ordinary kit update.
     Camera(id: "fx2", name: "FX2", prefix: "fx2", firmware: "1.01", commit: "3ab06831c2b8d8d71e116c098d9bfa4cc697e113"),
 ]
+
+/// One mode of a kit, as kit_modes.py read it from the kit's own Mac launcher (macos/<id>.command).
+struct KitMode: Codable, Identifiable, Hashable {
+    struct Back: Codable, Hashable {
+        var id: String
+        var command: String
+        var flags: [String]
+    }
+    var id: String
+    /// The kit's own command and options for this mode, e.g. apply4224 and ["--rate300"].
+    var command: String
+    var flags: [String]
+    /// The kit author's one-line description, from the launcher.
+    var says: String
+    var main: Bool
+    var title: String
+    var openGate: Bool
+    var width: Int?
+    var height: Int?
+    /// The author's description says the mode has not run on a camera.
+    var notRun: Bool
+    var hint: String?
+    /// When the launcher was added to the kit (ISO 8601), from the kit's history.
+    var added: String?
+    /// The kit's matching put back, when it names one.
+    var putback: Back?
+    /// Which of --no-screen / --no-meta this mode takes.
+    var toggles: [String]
+    /// The kit ends this apply with a read-only session in movie mode.
+    var closing: Bool
+    /// The mode's own practice run (no camera) passed. Only these are offered.
+    var ok: Bool
+    var why: String?
+    /// A short name for exactly what the mode writes: its steps and the library the kit pins for each (kit_modes.py).
+    /// It stays the same from one kit version to the next until the kit's author changes a step of the mode.
+    var fingerprint: String? = nil
+    /// "pal" for a mode made for cameras set to PAL (its launcher is named so, takes --pal, or says so).
+    var region: String? = nil
+    var forPAL: Bool { region == "pal" }
+
+    var addedDate: Date? { added.flatMap { ISO8601DateFormatter().date(from: $0) } }
+
+    /// What the app ran before it read modes from the kit: the kit's main apply and put back.
+    static func builtin(_ c: Camera) -> KitMode {
+        KitMode(id: "open_gate_apply", command: "apply", flags: [], says: "", main: true, title: "Open gate", openGate: true,
+                width: nil, height: nil, notRun: false, hint: nil, added: nil,
+                putback: Back(id: "open_gate_putback", command: "putback", flags: []),
+                toggles: ["--no-meta", "--no-screen"], closing: true, ok: true, why: nil)
+    }
+}
+
+/// Something owners have reported about one exact version of a mode. It is looked up by camera and fingerprint, so
+/// it stops applying by itself when the kit's author changes the mode, and never spills over to another camera.
+struct KnownProblem: Equatable {
+    /// In the list of modes, where "Not run yet" would be.
+    let label: String
+    /// Under the mode box.
+    let text: String
+    let advice: String
+    /// On the Apply card, before anything is written.
+    let warning: String
+    /// Where the reports are.
+    let url: String
+
+    private static let zve1Freeze = KnownProblem(
+        label: "Known to freeze",
+        text: "Known problem: freezes the ZV-E1 in movie mode",
+        advice: "A 10-second battery pull puts the camera back.",
+        warning: "Other owners report that this mode freezes the ZV-E1 in movie mode. A battery pull puts it back.",
+        url: "https://github.com/ArcaneLantern/zve1-open-gate-test/issues/13")
+
+    /// Reported on 28 Nov 2026 by three ZV-E1 owners (kit issue 13): all steps pass, then the picture goes black in
+    /// movie mode and the camera drops off USB. Both the normal and the 300 Mbps form.
+    static let all: [String: KnownProblem] = [
+        "zve1:ca47d13d51f2a478": zve1Freeze,     // open_gate_apply_4224x2816
+        "zve1:efd3cd896ab3fdfd": zve1Freeze,     // open_gate_apply_4224x2816_300mbps
+    ]
+
+    /// Cameras whose main mode has been run on a real camera through this app or reported working by its owners.
+    static let mainModeWorks: Set<String> = ["zve1"]
+
+    /// Modes that have run on a camera although the kit's own note still says they have not: camera + fingerprint, and
+    /// the one setting the mode needs, if any. Like the problems above, an entry stops applying when the kit changes
+    /// the mode.
+    /// zve1 4224 × 2816 at 300 Mbps: applied through this app on an NTSC ZV-E1 on 29 Nov 2026 (kit 6dd1e98); a 9.5 s
+    /// clip came out 4224 × 2816, H.264 4:2:2 10-bit, 299.8 Mbps, with a clean picture. SteadyShot was off.
+    static let runOnACamera: [String: String?] = [
+        "zve1:7df5b93d39aca75b": "Use SteadyShot Off or Standard",
+    ]
+}
+
+/// cameras/<id>/modes.json, written by kit_modes.py for one version of a kit.
+struct KitModes: Codable {
+    var scanner: Int
+    var commit: String
+    /// Every question the kit's apply script can ask, as written in the script.
+    var questions: [String]
+    var modes: [KitMode]
+}
+
+/// The modes added to a kit on one day. The newest group is marked new when there is an older one beside it.
+struct ModeGroup: Identifiable {
+    var id: String
+    var date: Date?
+    var new: Bool
+    var modes: [KitMode]
+}
 
 enum Action: String {
     case install, update, selftest, dry, check, dump, apply, putback, reconnect
@@ -42,7 +150,7 @@ enum Action: String {
         case .selftest: return "Self-test"
         case .dry: return "Dry run"
         case .check: return "Check"
-        case .dump: return "Movie-mode check"
+        case .dump: return "Camera check"
         case .apply: return "Apply"
         case .putback: return "Put back"
         case .reconnect: return "Reconnect test"
@@ -110,6 +218,44 @@ struct USBPrompt: Equatable {
     /// The app has seen the camera leave USB (no Sony device at all) since the prompt opened. The ZV-E1's brief switch to
     /// 054C:096F after every session does not count: that is still a Sony device.
     var sawUnplug = false
+
+    /// Where the cable is, as far as the Mac can see. After every session the camera drops off USB by itself for a
+    /// moment and comes back, so a card first lets it settle; only a camera that was there and then left is an unplug.
+    enum Cable: Equatable {
+        case settling    // just opened: the camera may still be on its own way back
+        case pluggedIn   // seen on USB since the card opened
+        case out         // gone: unplugged (or it never came back)
+        case back        // plugged in again after being out
+    }
+    var cable: Cable = .settling
+    var cableSince = Date()
+    var goneSince: Date?
+    /// The Mac watched the camera leave: it was on USB, and then it was not. Only this ticks "Unplug the cable".
+    var sawLeave = false
+    /// The camera's memory card is mounted on this Mac right now.
+    var mounted = false
+    /// The camera has only just come back as a drive: its card may still be on its way to being mounted.
+    var mountPending = false
+    var ejecting = false
+    var ejected = false
+    var ejectError: String?
+    /// The movie-mode card ejects the card once by itself, so the unplug it asks for is a clean one.
+    var autoEject = false
+    /// The done card after an apply offers the camera's own check as an optional extra.
+    var offerCheck = false
+    /// That check has been taken for this apply.
+    var checked = false
+}
+
+/// The report card ("Send a report to the kit's author"), while it is open. The app sends nothing: it saves one file
+/// and opens the kit's page, and the user posts it.
+struct Report: Equatable {
+    var saving = false
+    var saved: URL?
+    /// The saved file mentions this Mac's user name somewhere (the kit's own records; the app's log is cleaned).
+    var mentionsUser = false
+    var opened = false
+    var failure: String?
 }
 
 /// Which version of a camera's kit is on this Mac, and the newest one on GitHub.
@@ -149,6 +295,9 @@ struct RunDialog: Equatable {
 /// Holds the typed password between the field and sudo. Never published, logged or saved; emptied as soon as it is used.
 final class PasswordBox { var text = "" }
 
+/// Holds the answer the user is typing to a kit's question, until it is sent.
+final class AnswerBox { var text = "" }
+
 @MainActor
 final class Model: ObservableObject {
     @Published var camera = cameras[0]
@@ -182,11 +331,39 @@ final class Model: ObservableObject {
     /// Height of everything above the log, measured, so the window can fit it.
     @Published var contentHeight: CGFloat = 0
 
-    @Published var openGate = true
     @Published var screenSteps = true
     @Published var headerHeight = true
 
+    /// Each kit's modes, by camera id, as read from the kit (kit_modes.py). Empty until that has been done.
+    @Published var modes: [String: [KitMode]] = [:]
+    /// The mode picked in step 3, by camera id. Without one, the newest mode is used.
+    @Published var chosen: [String: String] = [:]
+    /// The camera whose kit is being read for its modes right now. Nothing else runs meanwhile.
+    @Published var scanning: String?
+    /// Step 3's list is open.
+    @Published var modeMenu = false
+    @Published var hoverMode: String?
+    /// A question from the kit that the app has no answer for: shown to the user as the kit wrote it.
+    @Published var question: String?
+    let answerBox = AnswerBox()
+    static let scanner = 3                       // the version of kit_modes.py's output this app reads
+    private var kitQuestions: [String: [String]] = [:]
+    private var kitCommit: [String: String] = [:]
+    private var scanTried: Set<String> = []      // kit versions already read once in this session
+    private var answerPipe: FileHandle?          // where the running kit reads its answers from
+    private var lineTail = ""                    // what the running kit has printed since its last line break
+    private var answered = (firmware: false, yes: false)
+    private var stepSeen = false                 // the running apply has started its first step
+    private var appliedMode: KitMode?            // the mode of the last apply, for the done card
+    /// The report card, when it is open.
+    @Published var report: Report?
+    /// A reading of the camera (the kit's read-only dump) has been taken since the last apply.
+    @Published var hasReading = false
+    private var readingForReport = false         // the running camera check is the report card's "Take reading"
+    private var history: [String] = []           // what ran since the app was opened, one line each, for a report
+
     let support: URL
+    private let selfTesting: Bool
     private let logURL: URL
     private var offset: UInt64 = 0
     private var timer: Timer?
@@ -209,10 +386,14 @@ final class Model: ObservableObject {
 
     init() {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        support = base.appendingPathComponent("ArcaneLanternBridge", isDirectory: true)
+        // The self-test (ALB_SELFTEST, at the end of this file) works in a folder of its own, never in the real one.
+        let testReport = ProcessInfo.processInfo.environment["ALB_SELFTEST"]
+        selfTesting = testReport != nil
+        support = selfTesting ? FileManager.default.temporaryDirectory.appendingPathComponent("alb-selftest-\(UUID().uuidString)", isDirectory: true)
+                              : base.appendingPathComponent("ArcaneLanternBridge", isDirectory: true)
         // Earlier versions kept everything in "CameraControl", and before that "ZVE1Control": carry that folder over once.
         // The kits and their Python environments move with it (the runner starts each one by its path inside the folder).
-        for earlier in ["CameraControl", "ZVE1Control"] {
+        for earlier in selfTesting ? [] : ["CameraControl", "ZVE1Control"] {
             let old = base.appendingPathComponent(earlier, isDirectory: true)
             if FileManager.default.fileExists(atPath: old.path), !FileManager.default.fileExists(atPath: support.path) {
                 try? FileManager.default.moveItem(at: old, to: support)
@@ -220,6 +401,9 @@ final class Model: ObservableObject {
         }
         logURL = support.appendingPathComponent("last-run.log")
         try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        // A pipe left by a run that never finished (the app was quit meanwhile) is of no use to anyone.
+        for old in (try? FileManager.default.contentsOfDirectory(at: support, includingPropertiesForKeys: nil)) ?? []
+        where old.lastPathComponent.hasPrefix("answers-") { try? FileManager.default.removeItem(at: old) }
         refreshInstalled()
         usb = USBState.read()
         usbTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
@@ -237,9 +421,83 @@ final class Model: ObservableObject {
             usb = mode == "new" ? .none : .drive
             if mode != "new" { typedFirmware["zve1"] = "2.02" }
             let day = { (d: Int) in Calendar.current.date(from: DateComponents(year: 2026, month: 11, day: d, hour: 12)) }
+            let older = ["update", "updating", "updatefail"].contains(mode)     // demos that start from the 26 Nov kit
             if mode != "new" {
                 let have = String(repeating: "a", count: 40)
-                kits["zve1"] = KitInfo(installed: have, installedDate: day(26), latest: have, latestDate: day(26), checkedAt: Date())
+                let on = older ? day(26) : day(28)
+                kits["zve1"] = KitInfo(installed: have, installedDate: on, latest: have, latestDate: on, checkedAt: Date())
+                // Sample modes, as kit_modes.py lists them for the ZV-E1 kit of 28 Nov.
+                let stamp = { (d: Int) in ISO8601DateFormatter().string(from: day(d)!) }
+                let sample = { (id: String, command: String, flags: [String], title: String, w: Int, h: Int, added: Int, back: String) in
+                    KitMode(id: id, command: command, flags: flags, says: "", main: command == "apply", title: title, openGate: true,
+                            width: w, height: h, notRun: command != "apply", hint: flags.contains("--rate300") ? "Use a V60 or V90 card" : nil,
+                            added: stamp(added), putback: KitMode.Back(id: back, command: back, flags: flags),
+                            toggles: command == "apply" ? ["--no-meta", "--no-screen"] : [], closing: true, ok: true, why: nil)
+                }
+                let main = sample("open_gate_apply", "apply", [], "3840 × 2560", 3840, 2560, 24, "putback")
+                var wide = sample("open_gate_apply_4224x2816", "apply4224", [], "4224 × 2816", 4224, 2816, 28, "putback4224")
+                var fast = sample("open_gate_apply_4224x2816_300mbps", "apply4224", ["--rate300"], "4224 × 2816 · 300 Mbps", 4224, 2816, 28, "putback4224")
+                wide.fingerprint = "ca47d13d51f2a478"; fast.fingerprint = "efd3cd896ab3fdfd"
+                modes["zve1"] = older ? [main] : [
+                    main, wide, fast,
+                    sample("open_gate_test_real_rows", "realrows", [], "3840 × 2560 · real rows test", 3840, 2560, 28, "realrows-putback"),
+                ]
+            }
+            if mode == "menu" { modeMenu = true }
+            if ["pal", "palmenu", "palconfirm", "stopped", "stoppedearly", "ran", "ranmenu", "ranconfirm", "randone"].contains(mode) {
+                // The kit of 29 Nov: four modes for cameras set to PAL arrive on top of the list.
+                var list = modes["zve1"] ?? []
+                for i in list.indices where !list[i].main { list[i].fingerprint = nil }       // that kit changed the 4.2K steps
+                let pal = { (id: String, title: String, w: Int, h: Int) -> KitMode in
+                    var m = KitMode.builtin(cameras[0])
+                    m.id = id; m.command = "applypal"; m.main = false; m.title = title; m.width = w; m.height = h
+                    m.added = ISO8601DateFormatter().string(from: day(29)!); m.toggles = []; m.region = "pal"
+                    m.putback = KitMode.Back(id: "putbackpal", command: "putbackpal", flags: [])
+                    return m
+                }
+                list += [pal("open_gate_apply_4224x2816_pal25", "4224 × 2816 · PAL 25p", 4224, 2816),
+                         pal("open_gate_apply_4224x2816_pal25_300mbps", "4224 × 2816 · PAL 25p · 300 Mbps", 4224, 2816),
+                         pal("open_gate_apply_pal25", "3840 × 2560 · PAL 25p", 3840, 2560),
+                         pal("open_gate_test_real_rows_pal25", "3840 × 2560 · PAL 25p · real rows test", 3840, 2560)]
+                modes["zve1"] = list
+                kits["zve1"]?.installedDate = day(29); kits["zve1"]?.latestDate = day(29)
+                if ["ran", "ranmenu", "ranconfirm", "randone"].contains(mode) {
+                    for i in list.indices where list[i].id == "open_gate_apply_4224x2816_300mbps" { list[i].fingerprint = "7df5b93d39aca75b" }
+                    modes["zve1"] = list
+                    chosen["zve1"] = "open_gate_apply_4224x2816_300mbps"
+                    if mode == "ranmenu" { modeMenu = true }
+                    if mode == "ranconfirm" { ready = ["zve1"]; ticks = [0, 1, 2]; status = "VERDICT READY (stock preflight)"; dialog = RunDialog(action: .apply, needsPassword: true) }
+                    if mode == "randone" {
+                        appliedSteps = 7; appliedMode = self.mode; status = "Applied: \(sentenceName(self.mode))"
+                        var card = appliedDone(".")
+                        card.cable = .pluggedIn; card.mounted = true
+                        prompt = card
+                    }
+                }
+                if mode == "palmenu" { modeMenu = true }
+                if mode == "palconfirm" { ready = ["zve1"]; ticks = [0, 1, 2]; status = "VERDICT READY (stock preflight)"; dialog = RunDialog(action: .apply, needsPassword: true) }
+                if mode == "stoppedearly" {
+                    failed = true
+                    prompt = Self.earlyStopCard(log: "Stage zv_one_session_apply4224: stopped (StopTest: the camera did not come back as a service device within 5 seconds)\nSTOPPED before the first step: before the first step: the camera did not come back as a service device within 5 seconds. Nothing was sent.\n",
+                                                readOnly: false, then: "Apply")
+                    status = prompt?.title ?? ""
+                }
+                if mode == "stopped" {
+                    failed = true
+                    prompt = Self.stoppedCard(log: "Step 4 of 8: A5, apply the sensor-side design\n  !! the stored records hold neither timing variant (50 Hz) throughout; nothing is written\nSTOPPED at step 4 (A5): step 4 (A5): NOTHING WRITTEN; the steps after it were not sent.\nThe 2 step(s) before it are applied, the rest are not.\n",
+                                              applying: true, forPAL: true)
+                    status = prompt?.title ?? ""
+                }
+            }
+            if mode == "mainmode" { chosen["zve1"] = "open_gate_apply" }
+            if mode == "scanning" { modes["zve1"] = []; scanning = "zve1" }
+            if mode == "question" {
+                running = .apply; status = "Apply: running"
+                question = "Type NTSC or PAL:"
+            }
+            if mode == "modedone" {
+                appliedSteps = 7; appliedMode = self.mode; status = "Applied: \(sentenceName(self.mode))"
+                prompt = appliedDone(". The camera's own check can't confirm this mode: it only knows the main one.", checked: true)
             }
             if ["update", "updating", "updatefail", "updated"].contains(mode) {
                 kits["zve1"]?.latest = String(repeating: "b", count: 40); kits["zve1"]?.latestDate = day(28)
@@ -257,21 +515,40 @@ final class Model: ObservableObject {
                 running = .apply; status = "Step 2 of 6"; usb = .none
                 prompt = USBPrompt(kind: .replug, title: "Unplug the cable, then reconnect it",
                                    detail: "Step 2 of 6 is waiting for the camera. Keep the camera on — don't pull the battery.",
-                                   fromKit: true, sawUnplug: true)
+                                   fromKit: true, sawUnplug: true, cable: .out, sawLeave: true)
             }
-            if mode == "movie" {
-                usb = .none; status = "Apply: finished"
-                prompt = USBPrompt(kind: .movie, title: "Switch to movie mode for the last check",
-                                   detail: "All steps passed. This final check only reads.", sawUnplug: true)
+            if ["movie", "movieopen", "movieback"].contains(mode) {
+                status = "Apply: finished"
+                var card = USBPrompt(kind: .movie, title: "Check with the camera",
+                                     detail: "Optional. It only reads, and it clears a glitchy screen.")
+                // movieopen: the card has just opened, cable in.  movie: the cable is out.  movieback: it is back in.
+                card.cable = mode == "movieopen" ? .pluggedIn : (mode == "movie" ? .out : .back)
+                card.sawUnplug = mode != "movieopen"; card.sawLeave = card.sawUnplug
+                usb = mode == "movie" ? .none : .drive
+                prompt = card
             }
             if mode == "ready" || mode == "confirm" { ready = ["zve1"]; ticks = [0, 1, 2]; status = "VERDICT READY (stock preflight)" }
             if mode == "confirm" { dialog = RunDialog(action: .apply, needsPassword: true) }
             if mode == "checking" {
-                running = .dump; status = "Movie-mode check: running"
+                running = .dump; status = "Camera check: running"
                 prompt = USBPrompt(kind: .checking, title: "Checking the camera…", detail: "Reads only — keep the cable connected until this finishes.")
             }
             if mode == "notready" { seen = (applied: 107, stock: 30, differ: 0); explainNotReady() }
-            if mode == "done" { appliedSteps = 6; status = "Open gate is on"; prompt = appliedDone(", and the camera's own check confirms it.") }
+            if ["done", "doneeject", "doneejected", "donechecked", "report", "reportsaved"].contains(mode) {
+                appliedSteps = 6; status = "Open gate is on"
+                var card = mode == "donechecked" ? appliedDone(", and the camera's own check confirms it.", checked: true)
+                                                 : appliedDone(". Open gate is on.")
+                // done: nothing to eject.  doneeject: the camera's card is mounted.  doneejected: after Eject camera.
+                // donechecked: after the optional check.  report, reportsaved: the report card over the done card.
+                card.cable = mode == "doneeject" || mode == "doneejected" ? .pluggedIn : .out
+                card.mounted = mode == "doneeject"; card.ejected = mode == "doneejected"
+                prompt = card
+                if mode == "report" { report = Report() }
+                if mode == "reportsaved" {
+                    hasReading = true
+                    report = Report(saved: URL(fileURLWithPath: NSHomeDirectory() + "/Desktop/Arcane Lantern report 28 Nov 13.16.zip"), opened: true)
+                }
+            }
             if mode == "run" {
                 running = .apply
                 status = "Step 1 of 6"
@@ -281,7 +558,174 @@ final class Model: ObservableObject {
                 log = "ZV-E1 2.02, apply: 6 steps\n  1. L13  apply the raw write buffer size dmmwb_zv_v1\n  2. L5  apply the sensor-side design ogsq_zv_v2\n==============================================================================\nStep 1 of 6: L13, apply the raw write buffer size\nWaiting for the camera (Ctrl+C to stop) ..."
             }
         }
-        if !demo { refreshKit(camera) }
+        if let testReport { demo = true; DispatchQueue.main.async { self.selfTest(report: testReport) }; return }
+        if !demo { refreshKit(camera); loadModes(camera) }
+    }
+
+    // MARK: Modes
+
+    /// The modes Apply can run for the camera on screen: the kit's own, once read and each past its practice run.
+    /// Until then (or if the kit could not be read) only the kit's main mode, as before.
+    var offered: [KitMode] {
+        let read = (modes[camera.id] ?? []).filter(\.ok)
+        return read.isEmpty ? [.builtin(camera)] : read
+    }
+
+    /// How many of the kit's modes are held back because their own practice run did not pass.
+    var heldBack: Int { (modes[camera.id] ?? []).filter { !$0.ok }.count }
+
+    /// The offered modes by the day each was added to the kit, newest first. Modes without a date come last.
+    var groups: [ModeGroup] {
+        let cal = Calendar.current
+        let byDay = Dictionary(grouping: offered) { $0.addedDate.map { cal.startOfDay(for: $0) } }
+        let days = byDay.keys.sorted { a, b in
+            switch (a, b) {
+            case let (x?, y?): return x > y
+            case (_?, nil): return true
+            default: return false
+            }
+        }
+        return days.enumerated().map { i, day in
+            ModeGroup(id: day.map { "\($0.timeIntervalSince1970)" } ?? "undated", date: day,
+                      new: i == 0 && day != nil && days.count > 1,
+                      // Open-gate modes first, then the kit's other tools; each by its launcher's name.
+                      modes: (byDay[day] ?? []).sorted { ($0.openGate ? 0 : 1, $0.id) < ($1.openGate ? 0 : 1, $1.id) })
+        }
+    }
+
+    /// The mode in use: the one picked, else the first of the newest group, else (a kit whose modes all arrived
+    /// together) its main mode.
+    var mode: KitMode {
+        let list = offered
+        if let id = chosen[camera.id], let picked = list.first(where: { $0.id == id }) { return picked }
+        let g = groups
+        if g.count > 1, let newest = g.first?.modes.first { return newest }
+        return list.first(where: \.main) ?? list[0]
+    }
+
+    func choose(_ m: KitMode) {
+        chosen[camera.id] = m.id
+        modeMenu = false
+        if let sha = kitCommit[camera.id] { UserDefaults.standard.set(m.id, forKey: "mode.\(camera.id).\(sha)") }
+    }
+
+    /// Every offered mode is an open-gate one: the step's title says so once, and the rows only say what differs.
+    var allOpenGate: Bool { offered.allSatisfy(\.openGate) }
+
+    /// A mode's name as a row of step 3's list.
+    func rowName(_ m: KitMode) -> String {
+        if allOpenGate || !m.openGate || m.title == "Open gate" { return m.title }
+        return "Open gate " + Self.midSentence(m.title)
+    }
+
+    /// A mode's name inside a sentence: "open gate 4224 × 2816".
+    func sentenceName(_ m: KitMode) -> String {
+        if m.openGate { return m.title == "Open gate" ? "open gate" : "open gate " + Self.midSentence(m.title) }
+        return Self.midSentence(m.title)
+    }
+
+    /// "Playback fix" reads "playback fix" after other words; "XAVC S-I" and "4224 × 2816" stay as they are.
+    static func midSentence(_ t: String) -> String {
+        if t.count > 1, t.first?.isUppercase == true, t.dropFirst().first?.isLowercase == true { return t.prefix(1).lowercased() + t.dropFirst() }
+        return t
+    }
+
+    /// What owners have reported about this exact version of the mode on this camera, if anything.
+    func problem(_ m: KitMode) -> KnownProblem? {
+        m.fingerprint.flatMap { KnownProblem.all["\(camera.id):\($0)"] }
+    }
+
+    /// This exact version of the mode has run on a camera, whatever the kit's own note still says.
+    func hasRun(_ m: KitMode) -> Bool {
+        m.fingerprint.map { KnownProblem.runOnACamera["\(camera.id):\($0)"] != nil } ?? false
+    }
+
+    /// The one setting such a mode needs, if any.
+    func advice(_ m: KitMode) -> String? {
+        m.fingerprint.flatMap { KnownProblem.runOnACamera["\(camera.id):\($0)"] ?? nil }
+    }
+
+    /// The kit's author says the mode has not run on a camera, and nobody has shown otherwise.
+    func notRunYet(_ m: KitMode) -> Bool { m.notRun && !hasRun(m) }
+
+    /// For a mode nobody has run: which modes are known to work on this camera, where the app knows.
+    func onlyMainWorks(_ m: KitMode) -> String? {
+        guard !m.main, notRunYet(m), problem(m) == nil, KnownProblem.mainModeWorks.contains(camera.id),
+              let main = offered.first(where: \.main) else { return nil }
+        let known = [main] + offered.filter { !$0.main && hasRun($0) }
+        if known.count == 1 { return "Only \(rowName(main)) is known to work on the \(camera.name)." }
+        return "Known to work on the \(camera.name): " + known.dropLast().map(rowName).joined(separator: ", ") + " and " + rowName(known[known.count - 1]) + "."
+    }
+
+    /// "Added 28 Nov", with "New" in front for the newest group.
+    func addedText(_ m: KitMode) -> String? {
+        guard let g = groups.first(where: { $0.modes.contains(m) }), let day = g.date else { return nil }
+        return (g.new ? "New · added " : "Added ") + Self.day(day)
+    }
+
+    static func day(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "d MMM"
+        return f.string(from: d)
+    }
+
+    /// Loads the kit's modes from cameras/<id>/modes.json. When that file is missing, or is for another version of the
+    /// kit, the kit is read again first (scanModes): no camera, about a quarter of a minute.
+    func loadModes(_ c: Camera) {
+        guard !demo, installed.contains(c.id) else { return }
+        let kit = dir(c).appendingPathComponent("kit").path
+        let head = Self.tool("/usr/bin/git", ["-C", kit, "rev-parse", "HEAD"])
+        guard head.count == 40 else { return }
+        if let data = try? Data(contentsOf: dir(c).appendingPathComponent("modes.json")),
+           let file = try? JSONDecoder().decode(KitModes.self, from: data),
+           file.scanner == Self.scanner, file.commit == head, file.modes.allSatisfy(Self.runnable) {
+            modes[c.id] = file.modes
+            kitQuestions[c.id] = file.questions
+            kitCommit[c.id] = head
+            chosen[c.id] = UserDefaults.standard.string(forKey: "mode.\(c.id).\(head)")
+            return
+        }
+        modes[c.id] = []
+        kitQuestions[c.id] = nil
+        kitCommit[c.id] = nil
+        chosen[c.id] = nil
+        scanModes(c, commit: head)
+    }
+
+    /// A mode's command and options are the plain words the kits use (apply4224, --rate300). Anything else in the
+    /// list is not passed on.
+    nonisolated static func runnable(_ m: KitMode) -> Bool {
+        func word(_ s: String) -> Bool { !s.isEmpty && s.first != "-" && s.allSatisfy { $0.isASCII && ($0.isLowercase || $0.isNumber || $0 == "-") } }
+        func flag(_ s: String) -> Bool { s.hasPrefix("--") && word(String(s.dropFirst(2))) }
+        guard word(m.command), m.flags.allSatisfy(flag), m.toggles.allSatisfy(flag) else { return false }
+        if let b = m.putback { return word(b.command) && b.flags.allSatisfy(flag) }
+        return true
+    }
+
+    /// Reads the kit's modes in the background (runner.sh modes): the kit's launchers, the date each was added, and
+    /// each mode's own practice run. Nothing is sent to the camera. Once per kit version and app session.
+    private func scanModes(_ c: Camera, commit: String) {
+        let key = c.id + commit
+        guard scanning == nil, running == nil, !scanTried.contains(key),
+              let runner = Bundle.main.path(forResource: "runner", ofType: "sh") else { return }
+        scanTried.insert(key)
+        scanning = c.id
+        let scanLog = support.appendingPathComponent("modes-\(c.id).log").path
+        try? FileManager.default.removeItem(atPath: scanLog)
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/bash")
+        p.arguments = [runner, "modes", dir(c).path, scanLog, "-", "-", c.prefix, c.repo, commit]
+        p.standardInput = FileHandle.nullDevice
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        p.terminationHandler = { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.scanning = nil
+                self.loadModes(c)                // a second failure is not retried (scanTried)
+            }
+        }
+        do { try p.run() } catch { scanning = nil }
     }
 
     // MARK: Kit versions
@@ -373,7 +817,8 @@ final class Model: ObservableObject {
 
     /// Switches to the newer kit, if it passes every check. Nothing is sent to the camera.
     func startUpdate() {
-        guard running == nil, dialog == nil, let k = kits[camera.id], k.newer else { return }
+        guard running == nil, scanning == nil, dialog == nil, let k = kits[camera.id], k.newer else { return }
+        modeMenu = false
         update = KitUpdate(from: k.installedDate, to: k.latestDate)
         start(.update, password: nil)
     }
@@ -384,15 +829,124 @@ final class Model: ObservableObject {
     private func updatePrompt() {
         if usb == .service && running == nil && prompt == nil && dialog == nil { serviceSeen += 1 } else { serviceSeen = 0 }
         if prompt == nil, let pending = pendingReplug, Date().timeIntervalSince(pending.since) >= 5 {
-            prompt = pending.prompt
+            var shown = pending.prompt
+            // A camera the Mac can still see is plugged in; one it can't see may or may not be.
+            shown.cable = usb == .none ? .settling : .pluggedIn
+            shown.cableSince = Date()
+            prompt = shown
             pendingReplug = nil
         }
         if var p = prompt {
-            if usb == .none && !p.sawUnplug { p.sawUnplug = true; prompt = p }
-            if p.kind == .replug && p.sawUnplug && usb == .drive { prompt = nil }
+            let before = p
+            if usb == .none && !p.sawUnplug { p.sawUnplug = true }
+            if p.kind == .movie || p.kind == .done || p.kind == .replug {
+                let mounted = p.kind == .replug ? false : !Self.cameraVolumes().isEmpty
+                p = Self.follow(p, usb: usb, mounted: mounted, now: Date())
+            }
+            if p.kind == .replug && p.sawUnplug && usb == .drive { prompt = nil; return }
+            if p != before { prompt = p }
+            if p.kind == .movie, p.cable == .pluggedIn, p.mounted, !p.autoEject { ejectCamera(quietly: true) }
         } else if serviceSeen >= 4 {
-            prompt = USBPrompt(kind: .replug, title: "Unplug the cable, then reconnect it",
-                               detail: "Left in service mode by a run that stopped. Keep the camera on.")
+            var stuck = USBPrompt(kind: .replug, title: "Unplug the cable, then reconnect it",
+                                  detail: "Left in service mode by a run that stopped. Keep the camera on.")
+            stuck.cable = .pluggedIn
+            prompt = stuck
+        }
+    }
+
+    /// One look at the cable for an open card. The camera's own drop-off after a session is short and ends with it back
+    /// as a drive, so: while settling, only a camera that stays away is taken as unplugged; once it has been seen as a
+    /// drive, any absence of a second is an unplug the Mac watched. (No state of its own: the self-test walks it.)
+    nonisolated static func follow(_ prompt: USBPrompt, usb: USBState, mounted: Bool, now: Date) -> USBPrompt {
+        var p = prompt
+        if usb == .none { if p.goneSince == nil { p.goneSince = now } } else { p.goneSince = nil }
+        let gone = p.goneSince.map { now.timeIntervalSince($0) } ?? 0
+        let before = p.cable
+        switch p.cable {
+        case .settling:
+            if usb == .drive { p.cable = .pluggedIn } else if usb == .none && gone >= 6 { p.cable = .out }
+        case .pluggedIn, .back:
+            if usb == .none && gone >= 1 { p.cable = .out; p.sawLeave = true }
+        case .out:
+            if usb == .drive { p.cable = .back }
+        }
+        if p.cable != before {
+            p.cableSince = now
+            if p.cable == .out { p.ejected = false; p.ejectError = nil }     // the next connection mounts the card again
+        }
+        p.mounted = mounted
+        p.mountPending = (p.cable == .pluggedIn || p.cable == .back) && !mounted && !p.ejected
+            && now.timeIntervalSince(p.cableSince) < 3
+        return p
+    }
+
+    /// Is this mounted volume the camera's? A volume that is not the Mac's own, sits on a Sony USB device, and is either
+    /// the memory card (it holds a camera's folders) or PMHOME, the small second disk a Sony camera shows beside its
+    /// card (seen on the ZV-E1, 2026-11-29). Looks at the volume list and the I/O Registry only.
+    nonisolated static func isCameraVolume(_ url: URL) -> Bool {
+        guard (try? url.resourceValues(forKeys: [.volumeIsInternalKey]))?.volumeIsInternal != true else { return false }
+        var fs = statfs()
+        guard statfs(url.path, &fs) == 0 else { return false }
+        let device = withUnsafePointer(to: &fs.f_mntfromname) {
+            $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) }
+        }
+        guard device.hasPrefix("/dev/"), let match = IOBSDNameMatching(kIOMainPortDefault, 0, String(device.dropFirst(5))) else { return false }
+        let media = IOServiceGetMatchingService(kIOMainPortDefault, match)
+        guard media != 0 else { return false }
+        defer { IOObjectRelease(media) }
+        let vendor = IORegistryEntrySearchCFProperty(media, kIOServicePlane, "idVendor" as CFString, kCFAllocatorDefault,
+                                                     IOOptionBits(kIORegistryIterateRecursively | kIORegistryIterateParents)) as? NSNumber
+        guard vendor?.intValue == 0x054C else { return false }
+        let fm = FileManager.default
+        return fm.fileExists(atPath: url.appendingPathComponent("DCIM").path) || fm.fileExists(atPath: url.appendingPathComponent("PRIVATE").path)
+            || url.lastPathComponent == "PMHOME"
+    }
+
+    /// The camera's memory card, where macOS has it mounted (usually one volume, or none).
+    nonisolated static func cameraVolumes() -> [URL] {
+        (FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: [.volumeIsInternalKey], options: [.skipHiddenVolumes]) ?? [])
+            .filter(isCameraVolume)
+    }
+
+    /// Ejects volumes the way Finder's eject does (diskutil). Returns nil when all are out, else what diskutil said.
+    nonisolated static func eject(_ volumes: [URL]) -> String? {
+        for volume in volumes {
+            let p = Process(), out = Pipe()
+            p.executableURL = URL(fileURLWithPath: "/usr/sbin/diskutil")
+            p.arguments = ["eject", volume.path]
+            p.standardOutput = out
+            p.standardError = out
+            p.standardInput = FileHandle.nullDevice
+            do { try p.run() } catch { return error.localizedDescription }
+            let said = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            p.waitUntilExit()
+            if p.terminationStatus != 0 {
+                return said.split(separator: "\n").last.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? "diskutil could not eject it"
+            }
+        }
+        return nil
+    }
+
+    /// Ejects the camera's memory card from this Mac, so unplugging the camera is a clean unplug. `quietly`: the
+    /// movie-mode card's own eject before the first unplug, which says nothing if it can't.
+    func ejectCamera(quietly: Bool = false) {
+        guard var p = prompt, !p.ejecting else { return }
+        let volumes = Self.cameraVolumes()
+        if quietly { p.autoEject = true }
+        guard !volumes.isEmpty else { prompt = p; return }
+        p.ejecting = true
+        p.ejectError = nil
+        prompt = p
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let failure = Self.eject(volumes)
+            DispatchQueue.main.async {
+                Task { @MainActor in
+                    guard let self, var p = self.prompt else { return }
+                    p.ejecting = false
+                    if failure == nil { p.ejected = true; p.mounted = false } else if !quietly { p.ejectError = failure }
+                    self.prompt = p
+                }
+            }
         }
     }
 
@@ -448,25 +1002,148 @@ final class Model: ObservableObject {
         }
     }
 
-    /// The user skipped the last check after an apply.
-    func skipMovieCheck() {
-        status = "Open gate is on (check skipped)"
-        log += "\nMovie-mode check skipped. If the live view is glitchy: start and stop a short recording.\n"
-        prompt = appliedDone(". The movie-mode check was skipped; if the live view is glitchy, start and stop a short recording.")
+    /// The last apply was the kit's main mode (or nothing has been applied yet).
+    var appliedMain: Bool { appliedMode?.main ?? true }
+
+    /// The card for an apply or put back that the kit stopped partway: why, from the lines the kit itself printed,
+    /// what is left in the camera, and the way back. nil when the log has no "STOPPED at step" line (the run ended some
+    /// other way). No state of its own: the self-test feeds it real logs.
+    nonisolated static func stoppedCard(log: String, applying: Bool, forPAL: Bool) -> USBPrompt? {
+        func numbers(after marker: String, in text: String) -> [Int] {
+            guard let at = text.range(of: marker, options: .backwards) else { return [] }
+            return text[at.upperBound...].prefix(40).split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }
+        }
+        guard let step = numbers(after: "STOPPED at step ", in: log).first else { return nil }
+        // "Step 4 of 8: ..." gives the count; "The 2 step(s) before it are applied" what the camera still holds.
+        let total = log.components(separatedBy: "\n").last { $0.hasPrefix("Step ") && $0.contains(" of ") }
+            .flatMap { $0.split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }.dropFirst().first }
+        let before = log.range(of: "The ", options: .backwards).map { _ in numbers(after: "\nThe ", in: log).first ?? 0 } ?? 0
+        let kept = log.contains(" step(s) before it are ") ? before : 0
+        let where_ = total.map { "step \(step) of \($0)" } ?? "step \(step)"
+        let count = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"]
+        let said = kept < count.count ? count[kept] : "\(kept)"
+
+        var title: String, why: String, third: String?
+        if forPAL && log.contains("neither timing variant (50 Hz)") {
+            title = "Stopped: this mode is for PAL cameras"
+            why = "Your camera is set to NTSC, so the kit refused \(where_)."
+            third = "In step 03, pick a mode without PAL in its name"
+        } else if log.contains("One cause: the camera is set to PAL") {
+            title = "Stopped: this mode is for NTSC cameras"
+            why = "The kit refused \(where_). Its likely cause: your camera is set to PAL."
+            third = "In step 03, pick the mode with PAL in its name"
+        } else if log.contains("Most likely a movie buffer is open") {
+            title = "Stopped: the camera has been in movie mode"
+            why = "The first step needs a camera that has not been in movie mode since it was switched on."
+            third = "Stay out of movie mode until the Apply has finished"
+        } else {
+            title = (applying ? "Apply" : "Put back") + " stopped at \(where_)"
+            why = "The kit stopped there and wrote nothing in that step. The log has its reason."
+            third = nil
+        }
+        let left: String
+        if applying {
+            left = kept == 0 ? "Nothing was written to the camera."
+                             : "\(said) earlier step\(kept == 1 ? " is" : "s are") still in the camera's memory."
+        } else {
+            left = "Put back did not finish, so part of the mode may still be in the camera's memory."
+        }
+        var lines = ["Unplug the cable", "Take the battery out for 10 seconds, reinsert and turn on in Stills mode"]
+        if let third { lines.append(third) }
+        lines.append("Reconnect the cable and run Check camera again")
+        return USBPrompt(kind: .advice, title: title, detail: why + " " + left, lines: lines)
     }
 
-    /// The done card after an apply. `note` finishes the sentence "All N steps passed".
-    func appliedDone(_ note: String, title: String = "Done. Open gate is on") -> USBPrompt {
+    /// The card for a run the kit stopped before it wrote or read anything: the camera would not switch to service
+    /// mode, or macOS would not let go of the memory card. From the kit's own "stopped (StopTest: ...)" line.
+    /// `readOnly`: a Check, which writes nothing in any case. `then`: what to run after a fresh Check ("Apply").
+    /// nil when the run stopped later than that (stoppedCard's business) or ended some other way.
+    nonisolated static func earlyStopCard(log: String, readOnly: Bool, then: String?) -> USBPrompt? {
+        guard let at = log.range(of: "stopped (StopTest: ", options: .backwards),
+              readOnly || log.contains("STOPPED before the first step") else { return nil }
+        let reason = log[at.upperBound...].prefix(400)
+        let again = "Run Check camera again" + (then.map { ", then \($0)" } ?? "")
+        let nothing = readOnly ? "Nothing was written to the camera." : "Nothing was sent to the camera."
+        if reason.contains("did not come back as a service device") {
+            return USBPrompt(kind: .advice, title: "Stopped: the camera didn't switch to service mode",
+                             detail: "The kit asked the camera to switch and it didn't in time. " + nothing,
+                             lines: ["Unplug the cable, wait 5 seconds, and reconnect it",
+                                     "Wait until the app says Connected as a USB drive", again])
+        }
+        if reason.contains("could not unmount") {
+            return USBPrompt(kind: .advice, title: "Stopped: your Mac was using the memory card",
+                             detail: "The kit couldn't take the card over from macOS. " + nothing,
+                             lines: ["Close anything showing the card's files, such as a Finder window",
+                                     "Wait a few seconds", again])
+        }
+        return USBPrompt(kind: .advice, title: readOnly ? "The check stopped early" : "Stopped before the first step",
+                         detail: nothing + " The log has the kit's reason.",
+                         lines: ["Unplug the cable and reconnect it", again])
+    }
+
+    /// What the done card says right after an apply: for the main mode, that open gate is on.
+    var appliedNote: String { appliedMode?.main == false ? "." : ". Open gate is on." }
+
+    /// The done card's "Check with the camera": the kit's read-only session in movie mode. Open gate is on without it;
+    /// it confirms that from the camera's side, clears a glitchy live view, and leaves a fuller record for a report.
+    func openCheck() {
+        guard let was = prompt, was.kind == .done, was.offerCheck, running == nil else { return }
+        var card = USBPrompt(kind: .movie, title: "Check with the camera",
+                             detail: "Optional. It only reads, and it clears a glitchy screen.")
+        card.cable = was.cable; card.cableSince = was.cableSince; card.goneSince = was.goneSince; card.sawLeave = was.sawLeave
+        card.ejected = was.ejected; card.autoEject = was.ejected
+        prompt = card
+    }
+
+    /// Back from the optional check to the done card, without taking it.
+    func closeCheck() {
+        guard let was = prompt, was.kind == .movie else { return }
+        var done = appliedDone(appliedNote)
+        done.cable = was.cable; done.cableSince = was.cableSince; done.goneSince = was.goneSince; done.sawLeave = was.sawLeave
+        done.ejected = was.ejected
+        prompt = done
+    }
+
+    /// The done card after an apply. `note` finishes the sentence "All N steps passed". `checked`: the camera's own
+    /// check has been taken, so the card neither offers it nor sends the user to movie mode (they are in it).
+    func appliedDone(_ note: String, title: String? = nil, checked: Bool = false) -> USBPrompt {
+        var card = appliedCard(note, title: title, toMovie: !checked)
+        card.checked = checked
+        card.offerCheck = !checked && (demo || appRunsMovieCheck(camera))
+        return card
+    }
+
+    private func appliedCard(_ note: String, title: String?, toMovie: Bool) -> USBPrompt {
         let steps = appliedSteps.map { "All \($0) steps passed" } ?? "All the steps passed"
         var lines = ["You can unplug the camera now"]
+        let first = toMovie ? "Then switch to movie mode. " : ""
+        if let m = appliedMode, !m.main {
+            // Any other mode of the kit: the same plain rules for every camera, and the kit's page for the rest.
+            let name = sentenceName(m)
+            if toMovie { lines.append("Then switch to movie mode to record.") }
+            if let known = problem(m) {
+                lines.append(known.text + ". " + known.advice)
+            } else if notRunYet(m) {
+                lines.append("The kit's author had not run this mode on a camera. Record a short test clip before anything that matters.")
+            } else if let advice = advice(m) {
+                lines.append(advice + ".")
+            }
+            if let hint = m.hint { lines.append(hint + ".") }
+            lines += ["Don't play its clips back on the camera: playback may crash or freeze it.",
+                      "Keep the camera switched on. Switching it off ends the mode, and getting it back takes a battery pull and a new Apply.",
+                      "To return to stock, take the battery out for 10 seconds."]
+            return USBPrompt(kind: .done, title: title ?? "Done. \(name.prefix(1).uppercased() + name.dropFirst()) is applied",
+                             detail: steps + note, lines: lines, caution: true)
+        }
+        let title = title ?? "Done"
         if camera.id == "zve1" {
-            lines += ["Record at XAVC HS 4K or XAVC S 4K, 24p only. 60p can crash the camera.",
+            lines += [first + "Record at XAVC HS 4K or XAVC S 4K, 24p only. 60p can crash the camera.",
                       "If the camera's screen looks purple or glitchy, record for a few seconds. That clears it.",
                       "Don't play open-gate clips back on the camera: playback may crash or freeze it.",
                       "Keep the camera switched on. Switching it off ends open gate, and getting it back takes a battery pull and a new Apply.",
                       "To return to stock, take the battery out for 10 seconds. Do that before recording anything if the camera has been switched off."]
         } else {
-            lines += ["Record at 4K 24p only while it's applied.",
+            lines += [first + "Record at 4K 24p only while it's applied.",
                       "Don't play open-gate clips back on the camera: playback may crash or freeze it.",
                       "Keep the camera switched on while you use open gate.",
                       "To return to stock, take the battery out for 10 seconds."]
@@ -507,16 +1184,18 @@ final class Model: ObservableObject {
     }
 
     func select(_ c: Camera) {
-        guard running == nil, c != camera else { return }
+        guard running == nil, scanning == nil, c != camera else { return }
         camera = c
-        log = ""; callout = []; status = ""; failed = false; ticks = []; notReady = nil
+        log = ""; callout = []; status = ""; failed = false; ticks = []; notReady = nil; modeMenu = false
         refreshKit(c)
+        loadModes(c)
     }
 
     /// Runs one action. Anything that talks to the camera goes through sudo: one dialog first when there is something to
     /// confirm or sudo needs the password; none at all for Check when sudo still remembers it.
     func run(_ action: Action) {
-        guard running == nil, dialog == nil else { return }
+        guard running == nil, scanning == nil, dialog == nil else { return }
+        modeMenu = false
         guard action.needsRoot else { start(action, password: nil); return }
         let confirm = action == .apply || action == .putback || action == .reconnect
         let remembered = Self.sudoRemembers()
@@ -540,6 +1219,166 @@ final class Model: ObservableObject {
     func cancelDialog() {
         passwordBox.text = ""
         dialog = nil
+        if readingForReport { readingForReport = false; report = Report() }      // back to the report card, no reading
+    }
+
+    // MARK: Reports
+
+    var historyURL: URL { support.appendingPathComponent("run-history.log") }
+
+    /// Notes a finished run for a report: one line of what happened, and the run's log (the window only keeps the
+    /// newest run's).
+    private func remember(_ action: Action) {
+        let clock = DateFormatter()
+        clock.dateFormat = "HH:mm"
+        let what = action == .apply ? " (\(sentenceName(appliedMode ?? mode)))" : (action == .putback ? " (\(sentenceName(mode)))" : "")
+        history.append("\(clock.string(from: Date())) \(action.title)\(what): \(status)")
+        if history.count > 12 { history.removeFirst(history.count - 12) }
+        let entry = "\n===== \(ISO8601DateFormatter().string(from: Date())) \(camera.name) \(action.title)\(what) =====\n" + log + "\n"
+        var kept = (try? Data(contentsOf: historyURL)) ?? Data()
+        kept.append(Data(entry.utf8))
+        if kept.count > 1_500_000 { kept = kept.suffix(700_000) }
+        try? kept.write(to: historyURL)
+    }
+
+    func openReport() {
+        guard running == nil, scanning == nil else { return }
+        modeMenu = false
+        report = Report()
+    }
+
+    /// The report card's first step: the kit's read-only dump of the camera as it is right now, in whatever mode it is.
+    func takeReading() {
+        guard report != nil, running == nil, usb == .drive else { return }
+        readingForReport = true
+        report = nil
+        run(.dump)
+    }
+
+    /// The facts of a report, as text: what the user pastes on the kit's page, and what goes into the file. No names,
+    /// no paths.
+    func reportSummary() -> String {
+        let info = Bundle.main.infoDictionary ?? [:]
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        let used = appliedMode ?? mode
+        var lines = ["Camera: \(camera.name), firmware \(firmware.isEmpty ? "not entered (the kit is for \(camera.firmware))" : firmware)",
+                     "Mode: \(sentenceName(used)) (\(used.id))",
+                     "App: Arcane Lantern Bridge \(info["CFBundleShortVersionString"] as? String ?? "?") (build \(info["CFBundleVersion"] as? String ?? "?")) on macOS \(os.majorVersion).\(os.minorVersion).\(os.patchVersion)",
+                     "Kit: \(camera.repo) at \(kitCommit[camera.id].map { String($0.prefix(7)) } ?? "an unread version")",
+                     "", "What ran:"]
+        lines += history.isEmpty ? ["  nothing since the app was opened"] : history.map { "  " + $0 }
+        lines += ["", "What the camera's screen showed:", "", "Clip size and frame rate:", "",
+                  "Was the live view glitchy? Did a short recording clear it?", "", "Anything else:", ""]
+        return Self.clean(lines.joined(separator: "\n"))
+    }
+
+    /// Text without this Mac's home folder or user name in any path.
+    nonisolated static func clean(_ text: String) -> String {
+        text.replacingOccurrences(of: NSHomeDirectory(), with: "~").replacingOccurrences(of: "/Users/" + NSUserName(), with: "~")
+    }
+
+    /// The kit's session folders of the last `hours`, newest first, up to `limit` bytes in all.
+    nonisolated static func recentSessions(in folder: URL, hours: Double = 6, limit: Int = 20_000_000, now: Date = Date()) -> [URL] {
+        let stamp = DateFormatter()
+        stamp.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
+        stamp.timeZone = TimeZone(identifier: "UTC")
+        stamp.locale = Locale(identifier: "en_US_POSIX")
+        let fm = FileManager.default
+        var total = 0
+        var picked: [URL] = []
+        for name in ((try? fm.contentsOfDirectory(atPath: folder.path)) ?? []).sorted(by: >) {
+            let parts = name.split(separator: "_")
+            guard parts.count >= 3, let when = stamp.date(from: String(parts[1])), now.timeIntervalSince(when) <= hours * 3600 else { continue }
+            let url = folder.appendingPathComponent(name)
+            let size = (fm.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey])?.compactMap {
+                ($0 as? URL).flatMap { try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize } }.reduce(0, +)) ?? 0
+            if total + size > limit { break }
+            total += size
+            picked.append(url)
+        }
+        return picked
+    }
+
+    /// Writes the report: one zip holding the summary, the app's log (cleaned of the user's name), and the kit's own
+    /// records. Goes into `destination` (the Desktop), or beside the app's own files if that can't be written.
+    /// Returns the file, whether it still mentions the user's name, and what went wrong if anything did.
+    nonisolated static func writeReport(summary: String, log: String, sessions: [URL], name: String, scratch: URL,
+                                        destination: URL) -> (file: URL?, mentionsUser: Bool, failure: String?) {
+        let fm = FileManager.default
+        let work = scratch.appendingPathComponent("report-\(UUID().uuidString)", isDirectory: true)
+        let folder = work.appendingPathComponent(name, isDirectory: true)
+        defer { try? fm.removeItem(at: work) }
+        do {
+            try fm.createDirectory(at: folder.appendingPathComponent("camera_private"), withIntermediateDirectories: true)
+            try summary.write(to: folder.appendingPathComponent("summary.txt"), atomically: true, encoding: .utf8)
+            try clean(log).write(to: folder.appendingPathComponent("app-log.txt"), atomically: true, encoding: .utf8)
+            for session in sessions {
+                try fm.copyItem(at: session, to: folder.appendingPathComponent("camera_private").appendingPathComponent(session.lastPathComponent))
+            }
+        } catch { return (nil, false, error.localizedDescription) }
+        // The kit's records are sent as they are. Say so if one of them names the user.
+        let needle = Data(("/Users/" + NSUserName()).utf8)
+        var mentions = false
+        for case let file as URL in fm.enumerator(at: folder, includingPropertiesForKeys: nil) ?? FileManager.DirectoryEnumerator() {
+            if let data = try? Data(contentsOf: file), data.range(of: needle) != nil { mentions = true; break }
+        }
+        let zip = work.appendingPathComponent(name + ".zip")
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        p.arguments = ["-c", "-k", "--keepParent", folder.path, zip.path]
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return (nil, mentions, error.localizedDescription) }
+        p.waitUntilExit()
+        guard p.terminationStatus == 0 else { return (nil, mentions, "the file could not be packed") }
+        for place in [destination, scratch.appendingPathComponent("reports", isDirectory: true)] {
+            try? fm.createDirectory(at: place, withIntermediateDirectories: true)
+            var target = place.appendingPathComponent(name + ".zip")
+            var n = 2
+            while fm.fileExists(atPath: target.path) { target = place.appendingPathComponent("\(name) \(n).zip"); n += 1 }
+            if (try? fm.copyItem(at: zip, to: target)) != nil { return (target, mentions, nil) }
+        }
+        return (nil, mentions, "the file could not be saved")
+    }
+
+    func saveReport() {
+        guard var r = report, !r.saving else { return }
+        r.saving = true
+        r.failure = nil
+        report = r
+        let summary = reportSummary()
+        let kept = (try? Data(contentsOf: historyURL)).map { String(decoding: $0.suffix(400_000), as: UTF8.self) } ?? log
+        let sessions = Self.recentSessions(in: resultsFolder)
+        let stamp = DateFormatter()
+        stamp.dateFormat = "d MMM HH.mm"
+        let name = "Arcane Lantern report \(stamp.string(from: Date()))"
+        let scratch = support
+        let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask)[0]
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let made = Self.writeReport(summary: summary, log: kept, sessions: sessions, name: name, scratch: scratch, destination: desktop)
+            DispatchQueue.main.async {
+                Task { @MainActor in
+                    guard let self, var r = self.report else { return }
+                    r.saving = false
+                    r.saved = made.file
+                    r.mentionsUser = made.mentionsUser
+                    r.failure = made.failure.map { "Couldn't save the report: \($0)." }
+                    self.report = r
+                }
+            }
+        }
+    }
+
+    /// Copies the summary and opens the kit's issues page. The user attaches the file and posts: the app posts nothing.
+    func openKitPage() {
+        guard var r = report else { return }
+        if !demo {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(reportSummary(), forType: .string)
+            if let url = URL(string: "https://github.com/\(camera.repo)/issues") { NSWorkspace.shared.open(url) }
+        }
+        r.opened = true
+        report = r
     }
 
     /// True when sudo still remembers the password from a run a few minutes ago. `sudo -n -v` never asks: it fails when it
@@ -562,32 +1401,62 @@ final class Model: ObservableObject {
         var extra: [String] = []
         var answersPath = "-"
         var commit = self.commit(for: cam)
-        let options = (screenSteps ? [] : ["--no-screen"])
+        // The mode picked in step 3: the kit's own command and options for it, and the More menu's two switches where
+        // this mode takes them.
+        let md = mode
+        guard Self.runnable(md) else { return }
+        let screenOff = !screenSteps && md.toggles.contains("--no-screen") ? ["--no-screen"] : []
+        let metaOff = !headerHeight && md.toggles.contains("--no-meta") ? ["--no-meta"] : []
         switch action {
         case .install, .selftest: break
         case .update:
             extra = [cam.firmware]
             commit = kits[cam.id]?.latest ?? commit
         case .dry:
-            extra = options + (headerHeight ? [] : ["--no-meta"])
+            extra = ["cmd=" + md.command] + md.flags + screenOff + metaOff
         case .check, .dump:
             extra = ["--firmware-shown", firmware]
         case .reconnect:
             extra = [firmware]
         case .apply, .putback:
-            extra = options + (action == .apply && !headerHeight ? ["--no-meta"] : [])
+            if action == .apply {
+                extra = ["cmd=" + md.command] + md.flags + screenOff + metaOff
+                appliedMode = md
+            } else {
+                guard let back = md.putback else { return }
+                extra = ["cmd=" + back.command] + back.flags + screenOff
+            }
             // The kit's own closing session in movie mode starts as soon as the camera has left USB and come back. After every
             // session the ZV-E1 briefly shows as another USB device (054C:096F) by itself, which counts as leaving, so that
             // session could start before anyone had switched to movie mode. The app runs it instead, after its own prompt.
-            appMovie = action == .apply && appRunsMovieCheck(cam)
+            appMovie = action == .apply && appRunsMovieCheck(cam) && (md.main || md.closing)
             if appMovie { extra.append("--no-movie-session") }
-            // The kit asks two questions on its input: the firmware version, and a typed YES. The version is what the user
-            // typed in this window (the kit still compares it itself); the YES is only written after the confirmation dialog.
-            let file = support.appendingPathComponent("answers-\(UUID().uuidString).txt")
-            try? "\(firmware)\nYES\n".write(to: file, atomically: true, encoding: .utf8)
-            answers = file
-            answersPath = file.path
+            // The kit asks its questions on its input. With the kit's questions known (kit_modes.py read them), that
+            // input is a pipe and each answer is written when the kit asks (answerIfAsked): the firmware version the
+            // user typed in this window (the kit still compares it itself), the YES only after the confirmation
+            // dialog, and anything else only as the user types it. Without that list, as before: a file holding the
+            // two usual answers, and a kit that asks anything more stops there.
+            let pipe = support.appendingPathComponent("answers-\(UUID().uuidString).pipe")
+            if !(kitQuestions[cam.id] ?? []).isEmpty, mkfifo(pipe.path, 0o600) == 0 {
+                // Read-write, so opening it never waits for the kit, and the kit never sees the end of its input
+                // until this handle is closed.
+                let fd = open(pipe.path, O_RDWR)
+                if fd >= 0 { answerPipe = FileHandle(fileDescriptor: fd, closeOnDealloc: true) }
+            }
+            if answerPipe != nil {
+                answers = pipe
+            } else {
+                try? FileManager.default.removeItem(at: pipe)
+                let file = support.appendingPathComponent("answers-\(UUID().uuidString).txt")
+                try? "\(firmware)\nYES\n".write(to: file, atomically: true, encoding: .utf8)
+                answers = file
+            }
+            answersPath = answers?.path ?? "-"
         }
+        lineTail = ""
+        answered = (false, false)
+        stepSeen = false
+        question = nil
         try? FileManager.default.createDirectory(at: dir(cam), withIntermediateDirectories: true)
         try? FileManager.default.removeItem(at: logURL)
         FileManager.default.createFile(atPath: logURL.path, contents: nil)
@@ -606,12 +1475,13 @@ final class Model: ObservableObject {
             prompt = USBPrompt(kind: .checking, title: "Checking the camera…", detail: "Reads only — keep the cable connected until this finishes.")
         }
 
-        let owner = action.needsRoot ? "\(getuid()):\(getgid())" : "-"
+        let asRoot = action.needsRoot && !selfTesting
+        let owner = asRoot ? "\(getuid()):\(getgid())" : "-"
         let args = [runner, action.rawValue, dir(cam).path, logURL.path, answersPath, owner, cam.prefix, cam.repo, commit] + extra
         let p = Process()
         let input = Pipe()
         let errors = Pipe()
-        if action.needsRoot {
+        if asRoot {
             // sudo, started from this app, not macOS's password dialog (osascript "with administrator privileges"): on
             // macOS 27 a command started from that dialog runs under the authtrampoline service and is refused the camera's
             // USB interface ("IOCreatePlugInInterfaceForService: out of resources"); the same command through sudo gets it.
@@ -630,7 +1500,7 @@ final class Model: ObservableObject {
         p.terminationHandler = { [weak self] proc in
             let code = proc.terminationStatus
             // Only sudo's own messages land here: runner.sh sends all of its output to the log file.
-            let said = action.needsRoot ? String(decoding: errors.fileHandleForReading.availableData, as: UTF8.self) : ""
+            let said = asRoot ? String(decoding: errors.fileHandleForReading.availableData, as: UTF8.self) : ""
             Task { @MainActor in self?.finished(code, sudoSaid: said) }
         }
         do {
@@ -703,16 +1573,68 @@ final class Model: ObservableObject {
             if line.hasPrefix("Session folder: ") { lastSession = String(line.dropFirst("Session folder: ".count)) }
             if line.hasPrefix("All "), line.contains(" steps passed"),
                let n = Int(line.dropFirst(4).prefix { $0.isNumber }) { appliedSteps = n }
-            if line.hasPrefix("Step "), let colon = line.firstIndex(of: ":") { status = String(line[..<colon]) }
+            if line.hasPrefix("Step "), let colon = line.firstIndex(of: ":") { status = String(line[..<colon]); stepSeen = true }
             if line.contains("VERDICT") { status = String(line).trimmingCharacters(in: .whitespaces) }
         }
         if text.hasSuffix("\n") { shown.removeLast() }
         log += shown
+        // A question is printed without a line break and then waited on: keep what follows the last break.
+        if let br = text.lastIndex(of: "\n") { lineTail = String(text[text.index(after: br)...]) } else { lineTail += text }
+        answerIfAsked()
+    }
+
+    /// When the running kit has just asked one of its questions (the text it printed last, with no line break after it,
+    /// ends with a question from its script), answers it: the firmware version from this window, the YES the user
+    /// confirmed in the dialog (each once per run), and anything else by showing the question to the user.
+    private func answerIfAsked() {
+        guard let pipe = answerPipe, question == nil, !lineTail.isEmpty, let known = kitQuestions[camera.id] else { return }
+        guard let asked = known.first(where: { q in
+            let last = q.split(separator: "\n", omittingEmptySubsequences: false).last.map(String.init) ?? ""
+            return !last.trimmingCharacters(in: .whitespaces).isEmpty && lineTail.hasSuffix(last)
+        }) else { return }
+        let lower = asked.lowercased()
+        if lower.contains("firmware"), !answered.firmware {
+            answered.firmware = true
+            send(firmware, to: pipe)
+        } else if asked.contains("YES"), lower.contains("write") || lower.contains("memory"), !answered.yes {
+            answered.yes = true
+            send("YES", to: pipe)
+        } else {
+            answerBox.text = ""
+            question = asked.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
+    private func send(_ answer: String, to pipe: FileHandle) {
+        pipe.write(Data((answer + "\n").utf8))
+        log += answer + "\n"                     // the kit doesn't print what it was given: show it in the log
+        lineTail = ""
+    }
+
+    /// Sends what the user typed to the kit, exactly as typed.
+    func answerQuestion() {
+        guard question != nil, let pipe = answerPipe else { return }
+        send(answerBox.text, to: pipe)
+        answerBox.text = ""
+        question = nil
+    }
+
+    /// Ends the run at the kit's question: its input is closed, so the kit stops there by itself.
+    func stopAtQuestion() {
+        guard question != nil else { return }
+        try? answerPipe?.close()
+        answerPipe = nil
+        answerBox.text = ""
+        question = nil
+        log += "\nStopped at the kit's question." + (stepSeen ? " Steps had already run: take the battery out for 10 seconds before using the camera.\n" : "\n")
     }
 
     private func finished(_ code: Int32, sudoSaid: String = "") {
         timer?.invalidate(); timer = nil
         readLog()
+        try? answerPipe?.close()
+        answerPipe = nil
+        question = nil
         if let a = answers { try? FileManager.default.removeItem(at: a); answers = nil }
         let action = running
         running = nil
@@ -721,6 +1643,7 @@ final class Model: ObservableObject {
         refreshInstalled()
         guard let action else { return }
         defer { appMovie = false; pendingReplug = nil; movieBeforeCheck = nil }
+        defer { if action.needsRoot && sawExit { remember(action) } }
         let verdict = status.contains("VERDICT") ? status : nil
         if !sawExit && action.needsRoot {
             // sudo stopped before anything ran.
@@ -728,6 +1651,7 @@ final class Model: ObservableObject {
             log += "\nNothing was sent to the camera.\n"
             if action == .dump, let before = movieBeforeCheck { prompt = before }
             let wrong = sudoSaid.contains("incorrect password") || sudoSaid.contains("Sorry, try again")
+            if !(wrong || sudoSaid.contains("password is required")), readingForReport { readingForReport = false; report = Report() }
             if wrong || sudoSaid.contains("password is required") {
                 status = ""
                 passwordBox.text = ""
@@ -740,7 +1664,7 @@ final class Model: ObservableObject {
             }
             return
         }
-        if action == .install { refreshKit(camera) }
+        if action == .install { refreshKit(camera); loadModes(camera) }
         if action == .update {
             var u = update ?? KitUpdate()
             u.ended = true
@@ -753,6 +1677,7 @@ final class Model: ObservableObject {
             }
             update = u
             refreshKit(camera)
+            loadModes(camera)                             // a new kit has its own modes: read them now
             return
         }
         if code == 0 {
@@ -779,27 +1704,410 @@ final class Model: ObservableObject {
         // A replug the kit asked for at the very end (the reconnect test's NEEDS THE CABLE) still needs its prompt.
         if let pending = pendingReplug, prompt == nil { prompt = pending.prompt }
         switch action {
+        case .apply where code != 0 && sawExit, .putback where code != 0 && sawExit:
+            // The kit stopped partway. Say why and what to do, in place of "stopped, see the log" alone.
+            let used = action == .apply ? (appliedMode ?? mode) : mode
+            if let card = Self.stoppedCard(log: log, applying: action == .apply, forPAL: used.forPAL) {
+                status = card.title
+                notReady = card.title + ". Pull the battery for 10 seconds, then check again."
+                prompt = card
+            } else if let card = Self.earlyStopCard(log: log, readOnly: false, then: action == .apply ? "Apply" : "Put back") {
+                status = card.title
+                notReady = card.title + ". Nothing was sent to the camera."
+                prompt = card
+            }
+        case .check where code != 0 && sawExit && verdict == nil:
+            if let card = Self.earlyStopCard(log: log, readOnly: true, then: nil) {
+                status = card.title
+                notReady = card.title + "."
+                prompt = card
+            }
         case .apply where code == 0 && sawExit:
-            prompt = appMovie
-                ? USBPrompt(kind: .movie, title: "Switch to movie mode for the last check",
-                            detail: "All steps passed. This final check only reads.")
-                : appliedDone(".")
+            // Every step checked its own bytes as it ran, so the apply is done here. The camera's own check in movie
+            // mode is an extra the done card offers.
+            hasReading = false
+            status = appliedMode?.main == false ? "Applied: \(sentenceName(appliedMode ?? mode))" : "Open gate is on"
+            prompt = appliedDone(appliedNote)
         case .putback where code == 0 && sawExit:
             prompt = USBPrompt(kind: .done, title: "Done. The camera is back to stock", detail: "Every step was put back.",
                                lines: ["You can unplug the camera now", "A battery pull also clears everything, to be sure."])
+        case .dump where readingForReport:
+            // The report card's "Take reading": whatever card was open stays as it was, and the report card comes back.
+            readingForReport = false
+            failed = code != 0
+            status = code == 0 ? "Reading saved" : "The reading stopped. See the log."
+            prompt = movieBeforeCheck
+            if code == 0 { hasReading = true }
+            report = Report(failure: code == 0 ? nil : "The reading didn't finish. You can still save and send the report.")
+        case .dump where code == 0 && appliedMode?.main == false:
+            hasReading = true
+            // The kit's read-only check compares with the main mode's values, so for any other mode it says NOT READY
+            // by design. Every step checked its own bytes as it ran; that is what "passed" rests on here.
+            failed = false
+            status = "Applied: \(sentenceName(appliedMode ?? mode))"
+            prompt = appliedDone(". The camera's own check can't confirm this mode: it only knows the main one.", checked: true)
         case .dump:
             let confirmed = code == 0 && cameraSaysApplied()
             failed = !confirmed
-            status = confirmed ? "Open gate is on" : (code == 0 ? "Movie-mode check finished. See the log." : "Movie-mode check stopped. See the log.")
+            if code == 0 { hasReading = true }
+            status = confirmed ? "Open gate is on" : (code == 0 ? "The camera check finished. See the log." : "The camera check stopped. See the log.")
             prompt = confirmed
-                ? appliedDone(", and the camera's own check confirms it.")
+                ? appliedDone(", and the camera's own check confirms it.", checked: true)
                 : appliedDone(code == 0 ? ". The camera's own check didn't confirm it: read the log before recording."
                                         : ". The check didn't finish: read the log before recording.",
-                              title: "Applied, but not confirmed")
+                              title: "Applied, but not confirmed", checked: true)
         default: break
         }
     }
 
+}
+
+// MARK: - Self-test (no camera, no password)
+
+extension Model {
+    /// ALB_SELFTEST=<report file>: runs the parts that pass a mode and its answers to a kit, for real, against a
+    /// stand-in kit that only records what it was given. No camera, no sudo, and a folder of its own. Writes one
+    /// PASS / FAIL line per check to the report file and quits.
+    func selfTest(report: String) {
+        Task { @MainActor in
+            var lines: [String] = []
+            func check(_ name: String, _ ok: Bool, _ detail: String = "") {
+                lines.append((ok ? "PASS  " : "FAIL  ") + name + (ok || detail.isEmpty ? "" : "  [" + detail + "]"))
+            }
+            func wait(_ seconds: Double = 20, until done: () -> Bool) async -> Bool {
+                let end = Date().addingTimeInterval(seconds)
+                while Date() < end && !done() { try? await Task.sleep(nanoseconds: 100_000_000) }
+                return done()
+            }
+            let cam = cameras[0]
+            let tools = dir(cam).appendingPathComponent("kit/windows/tools/camera_tests/CT6_memory_read_check")
+            let bin = dir(cam).appendingPathComponent("kit/macos/.venv/bin")
+            let fm = FileManager.default
+            try? fm.createDirectory(at: tools, withIntermediateDirectories: true)
+            try? fm.createDirectory(at: bin, withIntermediateDirectories: true)
+            // Not a link: macOS's /usr/bin/python3 goes by the name it is called with, and "python" is not one it knows.
+            let python = bin.appendingPathComponent("python").path
+            try? "#!/bin/sh\nexec /usr/bin/python3 \"$@\"\n".write(toFile: python, atomically: true, encoding: .utf8)
+            try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: python)
+            let firmwareQ = "Firmware version in the camera's menu: ", yesQ = "Type YES to write to the camera's memory: "
+            let standIn = """
+            import pathlib, sys
+            FIRMWARE = "2.02"            # a stand-in for a kit's apply script: it records what it is given (--no-movie-session too)
+            got = pathlib.Path(__file__).with_name("got.txt")
+            def keep(text):
+                with got.open("a") as f:
+                    f.write(text + "\\n")
+            print("args: " + " ".join(sys.argv[1:]), flush=True)
+            keep(input("\(firmwareQ)").strip())
+            if sys.argv[1] == "og2560":
+                keep(input("Type NTSC or PAL: ").strip())
+            keep(input("\(yesQ)").strip())
+            print()
+            print("Step 1 of 1: L13, stand-in step")
+            print("All 1 steps passed")
+            """
+            try? standIn.write(to: tools.appendingPathComponent("\(cam.prefix)_apply.py"), atomically: true, encoding: .utf8)
+            try? "# \"dump\": a stand-in\n".write(to: tools.appendingPathComponent("\(cam.prefix)_run.py"), atomically: true, encoding: .utf8)
+            let got = tools.appendingPathComponent("got.txt")
+            func given() -> String { ((try? String(contentsOf: got, encoding: .utf8)) ?? "").replacingOccurrences(of: "\n", with: "|") }
+            func leftovers() -> [String] { ((try? fm.contentsOfDirectory(atPath: support.path)) ?? []).filter { $0.hasPrefix("answers-") } }
+
+            installed = [cam.id]
+            typedFirmware[cam.id] = "2.02"
+            let main = KitMode.builtin(cam)
+            var asks = main
+            asks.id = "open_gate_3840x2560_pal"; asks.command = "og2560"; asks.flags = ["--pal"]; asks.main = false
+            asks.title = "3840 × 2560 · PAL"; asks.toggles = []; asks.putback = nil; asks.closing = false; asks.notRun = true
+            var fast = main
+            fast.id = "open_gate_apply_4224x2816_300mbps"; fast.command = "apply4224"; fast.flags = ["--rate300"]
+            fast.main = false; fast.title = "4224 × 2816 · 300 Mbps"; fast.toggles = []
+            fast.putback = KitMode.Back(id: "open_gate_putback_4224x2816_300mbps", command: "putback4224", flags: ["--rate300"])
+            modes[cam.id] = [main, asks, fast]
+            kitQuestions[cam.id] = [firmwareQ, "Type NTSC or PAL: ", yesQ]
+            screenSteps = false; headerHeight = false          // the More menu's two switches, both flipped
+
+            // 1. A mode that asks something extra: the question reaches the user as written, the answer reaches the kit.
+            chosen[cam.id] = asks.id
+            try? fm.removeItem(at: got)
+            start(.apply, password: nil)
+            var asked = await wait { question != nil }
+            check("extra question is shown to the user", asked && question == "Type NTSC or PAL:", question ?? "no question")
+            check("nothing is answered ahead of the question", given() == "2.02|", given())
+            answerBox.text = "PAL"
+            answerQuestion()
+            var ended = await wait { running == nil }
+            check("the kit got: firmware, the typed answer, YES", ended && given() == "2.02|PAL|YES|", given())
+            check("the mode's own command and options were passed", log.contains("args: og2560 --pal\n"), log.components(separatedBy: "\n").first ?? "")
+            check("a switch the mode doesn't take is not passed", !log.contains("--no-screen") && !log.contains("--no-meta"))
+            check("done card for the mode", prompt?.kind == .done && prompt?.title == "Done. Open gate 3840 × 2560 · PAL is applied", prompt?.title ?? "no card")
+            check("done card says the author had not run it", prompt?.lines.contains { $0.hasPrefix("The kit's author had not run") } == true)
+            check("the pipe is removed", leftovers().isEmpty, leftovers().joined(separator: " "))
+
+            // 2. Stop at the question: the kit's input closes, the kit stops, YES is never sent.
+            prompt = nil
+            try? fm.removeItem(at: got)
+            start(.apply, password: nil)
+            asked = await wait { question != nil }
+            stopAtQuestion()
+            ended = await wait { running == nil }
+            check("Stop ends the run without a YES", asked && ended && given() == "2.02|" && failed, given())
+            check("the log says where it stopped", log.contains("Stopped at the kit's question."))
+
+            // 3. The main mode: the two usual questions, no card, both switches passed, the closing session left to the app.
+            prompt = nil
+            chosen[cam.id] = main.id
+            try? fm.removeItem(at: got)
+            start(.apply, password: nil)
+            ended = await wait { running == nil }
+            check("main mode: firmware then YES, no question card", ended && given() == "2.02|YES|" && question == nil, given())
+            check("main mode: kit's main command with both switches", log.contains("args: apply --no-screen --no-meta --no-movie-session\n"),
+                  log.components(separatedBy: "\n").first ?? "")
+            check("main mode: goes straight to the done card and offers the check", prompt?.kind == .done && prompt?.offerCheck == true
+                  && prompt?.detail == "All 1 steps passed. Open gate is on.", prompt?.detail ?? "no card")
+            check("main mode: the first rule sends you to movie mode", prompt?.lines.dropFirst().first?.hasPrefix("Then switch to movie mode.") == true)
+            openCheck()
+            check("the optional check opens the movie-mode card", prompt?.kind == .movie && prompt?.title == "Check with the camera")
+            closeCheck()
+            check("Back returns to the done card", prompt?.kind == .done && prompt?.offerCheck == true)
+
+            // 4. Put back runs the put back the kit names for the picked mode.
+            prompt = nil
+            chosen[cam.id] = fast.id
+            try? fm.removeItem(at: got)
+            start(.putback, password: nil)
+            ended = await wait { running == nil }
+            check("put back: the mode's own put back", ended && log.contains("args: putback4224 --rate300\n"), log.components(separatedBy: "\n").first ?? "")
+
+            // 5. A mode with no put back in the kit: nothing is started.
+            prompt = nil
+            chosen[cam.id] = asks.id
+            start(.putback, password: nil)
+            check("no put back in the kit: nothing runs", running == nil)
+
+            // 6. Without the kit's list of questions (the kit could not be read): the two usual answers from a file, as before.
+            kitQuestions[cam.id] = nil
+            chosen[cam.id] = main.id
+            try? fm.removeItem(at: got)
+            start(.apply, password: nil)
+            ended = await wait { running == nil }
+            check("no question list: the two usual answers", ended && given() == "2.02|YES|", given())
+            check("the answers file is removed", leftovers().isEmpty, leftovers().joined(separator: " "))
+
+            // 7. A command that is not a plain kit word is never passed on.
+            var odd = main
+            odd.id = "odd"; odd.command = "apply; rm -rf x"; odd.main = false
+            modes[cam.id] = [odd]
+            chosen[cam.id] = odd.id
+            start(.apply, password: nil)
+            check("an odd command is refused", running == nil)
+
+            // 8. The cable. After a session the camera drops off USB by itself and comes back: that is not an unplug.
+            let t0 = Date()
+            func walk(_ start: USBPrompt, _ looks: [(Double, USBState)]) -> USBPrompt {
+                var p = start
+                for (at, usb) in looks { p = Self.follow(p, usb: usb, mounted: false, now: t0.addingTimeInterval(at)) }
+                return p
+            }
+            var card = USBPrompt(kind: .movie, title: "", detail: "")
+            card.cableSince = t0
+            var seen = walk(card, [(0, .other), (0.5, .none), (1.0, .none), (1.5, .none), (2.0, .drive), (2.5, .drive)])
+            check("the camera's own drop-off is not an unplug", seen.cable == .pluggedIn && !seen.sawLeave)
+            seen = walk(card, [(0, .none), (2.5, .none), (5.0, .none), (5.5, .drive)])
+            check("a slow return (5 s) is not an unplug either", seen.cable == .pluggedIn && !seen.sawLeave)
+            seen = walk(card, [(0, .none), (1, .drive), (4, .drive), (4.5, .none), (5.0, .none), (5.6, .none)])
+            check("a real unplug is ticked within about a second", seen.cable == .out && seen.sawLeave)
+            seen = Self.follow(seen, usb: .other, mounted: false, now: t0.addingTimeInterval(8))
+            check("back on USB but not as a drive: the check stays locked", seen.cable == .out)
+            seen = Self.follow(seen, usb: .drive, mounted: false, now: t0.addingTimeInterval(9))
+            check("back as a USB drive: the check unlocks", seen.cable == .back)
+            seen = walk(seen, [(10, .none), (11.2, .none)])
+            check("unplugged again: the check locks again", seen.cable == .out)
+            seen = walk(card, [(0, .none), (3, .none), (5.9, .none)])
+            check("unplugged before the camera settled: not ticked at 5.9 s", seen.cable == .settling)
+            seen = Self.follow(seen, usb: .none, mounted: false, now: t0.addingTimeInterval(6.1))
+            check("unplugged before the camera settled: ticked at 6.1 s", seen.cable == .out)
+            seen = walk(card, [(0, .drive), (1, .other), (2, .other), (3, .drive)])
+            check("the camera's switch to another USB device is not an unplug", seen.cable == .pluggedIn && !seen.sawLeave)
+            var done = USBPrompt(kind: .done, title: "", detail: "", lines: ["You can unplug the camera now"])
+            done.cableSince = t0
+            done = Self.follow(done, usb: .drive, mounted: false, now: t0.addingTimeInterval(1))
+            check("done card: waits for the card to mount before it says unplug", done.cable == .pluggedIn && done.mountPending)
+            done = Self.follow(done, usb: .drive, mounted: true, now: t0.addingTimeInterval(2))
+            check("done card: a mounted card asks for the eject", done.mounted && !done.mountPending)
+            done.ejected = true
+            done = Self.follow(done, usb: .drive, mounted: false, now: t0.addingTimeInterval(3))
+            check("done card: ejected stays ejected while plugged in", done.ejected && !done.mountPending)
+            done = walk(done, [(4, .none), (5.2, .none)])
+            check("done card: unplugged after the eject", done.cable == .out && !done.ejected)
+            done = USBPrompt(kind: .done, title: "", detail: "")
+            done.cableSince = t0
+            done = walk(done, [(0, .drive), (1, .drive), (3.5, .drive)])
+            check("done card: no card to eject, says unplug after 3 s", done.cable == .pluggedIn && !done.mountPending && !done.mounted)
+
+            // 9. Ejecting. A scratch disk image stands in for the camera's card.
+            let image = support.appendingPathComponent("card.dmg").path
+            _ = Self.tool("/usr/bin/hdiutil", ["create", "-size", "8m", "-fs", "MS-DOS FAT16", "-volname", "ALBTEST", "-o", image])
+            let attached = Self.tool("/usr/bin/hdiutil", ["attach", image, "-nobrowse"])
+            let mount = attached.split(separator: "\t").last.map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+            if mount.hasPrefix("/Volumes/"), fm.fileExists(atPath: mount) {
+                try? fm.createDirectory(atPath: mount + "/DCIM", withIntermediateDirectories: true)
+                check("a disk that is not on a Sony USB device is never taken for the camera's card", !Self.isCameraVolume(URL(fileURLWithPath: mount)))
+                check("the Mac's own disk is never taken for the camera's card", !Self.isCameraVolume(URL(fileURLWithPath: "/")))
+                // With a camera plugged in during the test, its own volumes are found (and left alone: nothing here ejects them).
+                let found = Self.cameraVolumes()
+                check("the scratch disk and the Mac's own disk are never offered for eject", !found.contains { $0.path == mount || $0.path == "/" })
+                lines.append("      camera volumes found right now: " + (found.map(\.lastPathComponent).joined(separator: ", ").nilIfEmpty ?? "none (no camera plugged in)"))
+                let failure = Self.eject([URL(fileURLWithPath: mount)])
+                check("eject takes a mounted disk off the Mac", failure == nil && !fm.fileExists(atPath: mount), failure ?? "still mounted")
+            } else {
+                check("a scratch disk image for the eject test", false, String(attached.suffix(120)))
+            }
+
+            // 10. The report: one file with the summary, the cleaned log and the kit's recent records. Nothing is sent.
+            let records = resultsFolder
+            let stamp = DateFormatter()
+            stamp.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
+            stamp.timeZone = TimeZone(identifier: "UTC")
+            stamp.locale = Locale(identifier: "en_US_POSIX")
+            func session(_ ago: Double, _ step: String, _ text: String) {
+                let folder = records.appendingPathComponent("CT6_\(stamp.string(from: Date().addingTimeInterval(-ago)))_zv_\(step)")
+                try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+                try? text.write(to: folder.appendingPathComponent("zv_report.txt"), atomically: true, encoding: .utf8)
+            }
+            session(8 * 3600, "L13", "from eight hours ago")
+            session(600, "check", "a recent check")
+            session(300, "L13", "a recent step")
+            let recent = Self.recentSessions(in: records)
+            check("report: only the last 6 hours of the kit's records", recent.count == 2, "\(recent.count)")
+            let summary = reportSummary()
+            check("report: the summary names the camera, the mode and what ran",
+                  summary.contains("Camera: ZV-E1, firmware 2.02") && summary.contains("Mode: ") && summary.contains("What ran:")
+                  && summary.contains("Apply") && !summary.contains(NSHomeDirectory()), String(summary.prefix(200)))
+            let out = support.appendingPathComponent("out", isDirectory: true)
+            let made = Self.writeReport(summary: summary, log: "Session folder: \(NSHomeDirectory())/x\n", sessions: recent,
+                                        name: "Arcane Lantern report test", scratch: support, destination: out)
+            check("report: the file is saved", made.file != nil && made.failure == nil, made.failure ?? "no file")
+            if let file = made.file {
+                let opened = support.appendingPathComponent("opened", isDirectory: true)
+                _ = Self.tool("/usr/bin/ditto", ["-x", "-k", file.path, opened.path])
+                let root = opened.appendingPathComponent("Arcane Lantern report test")
+                let logText = (try? String(contentsOf: root.appendingPathComponent("app-log.txt"), encoding: .utf8)) ?? "missing"
+                check("report: holds the summary, the log and the records",
+                      fm.fileExists(atPath: root.appendingPathComponent("summary.txt").path)
+                      && (try? fm.contentsOfDirectory(atPath: root.appendingPathComponent("camera_private").path))?.count == 2)
+                check("report: the log has no home folder in it", logText.contains("Session folder: ~/x") && !logText.contains(NSHomeDirectory()), logText)
+                check("report: no user name found in the file", !made.mentionsUser)
+            }
+            session(120, "dump", "/Users/\(NSUserName())/somewhere")
+            let named = Self.writeReport(summary: "s", log: "l", sessions: Self.recentSessions(in: records),
+                                         name: "Arcane Lantern report test b", scratch: support, destination: out)
+            check("report: says so when the kit's records name the user", named.mentionsUser)
+            check("report: every run's log is kept for it", ((try? String(contentsOf: historyURL, encoding: .utf8)) ?? "").contains("args: apply"))
+
+            // 11. A known problem belongs to one exact version of a mode on one camera.
+            var wide = main
+            wide.id = "open_gate_apply_4224x2816"; wide.command = "apply4224"; wide.main = false; wide.notRun = true
+            wide.title = "4224 × 2816"; wide.fingerprint = "ca47d13d51f2a478"
+            var changed = wide
+            changed.fingerprint = "0000000000000000"
+            var untried = wide
+            untried.id = "open_gate_test_real_rows"; untried.title = "3840 × 2560 · real rows test"; untried.fingerprint = "0156db78af627d5d"
+            var plain = main
+            plain.title = "3840 × 2560"
+            modes[cam.id] = [plain, wide, untried]
+            check("known problem: the reported 4.2K mode is marked", problem(wide)?.label == "Known to freeze")
+            check("known problem: gone once the kit changes the mode", problem(changed) == nil)
+            check("known problem: not put on a mode nobody has run", problem(untried) == nil
+                  && onlyMainWorks(untried) == "Only 3840 × 2560 is known to work on the ZV-E1.", onlyMainWorks(untried) ?? "no line")
+            check("known problem: the main mode carries no note", problem(plain) == nil && onlyMainWorks(plain) == nil)
+            appliedMode = wide
+            check("known problem: said on the mode's done card", appliedDone(".").lines.contains { $0.hasPrefix("Known problem: freezes the ZV-E1") })
+            appliedMode = main
+            var ran = wide
+            ran.id = "open_gate_apply_4224x2816_300mbps"; ran.title = "4224 × 2816 · 300 Mbps"; ran.fingerprint = "7df5b93d39aca75b"
+            var ranChanged = ran
+            ranChanged.fingerprint = "1111111111111111"
+            modes[cam.id] = [plain, ran, untried]
+            check("has run: the mode that ran on a camera no longer says not run", ran.notRun && hasRun(ran) && !notRunYet(ran) && advice(ran) == "Use SteadyShot Off or Standard")
+            check("has run: back to not run once the kit changes the mode", notRunYet(ranChanged) && advice(ranChanged) == nil)
+            check("has run: the modes nobody has run name what is known to work",
+                  onlyMainWorks(untried) == "Known to work on the ZV-E1: 3840 × 2560 and 4224 × 2816 · 300 Mbps.", onlyMainWorks(untried) ?? "no line")
+            appliedMode = ran
+            let ranCard = appliedDone(".")
+            check("has run: its done card drops the never-run line", !ranCard.lines.contains { $0.hasPrefix("The kit's author had not run") }
+                  && ranCard.lines.contains("Use SteadyShot Off or Standard."))
+            appliedMode = main
+
+            // 12. A stopped apply says why, from the lines the kit printed.
+            let tail = "STOPPED at step 4 (A5): step 4 (A5): NOTHING WRITTEN; the steps after it were not sent.\nThe 2 step(s) before it are applied, the rest are not. To be sure of the camera's state: cold boot it (battery out for 10 seconds).\n"
+            let palOnNTSC = "Step 4 of 8: A5, apply the sensor-side design\nOUTCOME: NOTHING WRITTEN\n  !! the stored records hold neither timing variant (50 Hz) throughout; nothing is written\nStep 4 of 8: NOTHING WRITTEN\n" + tail
+            var stopped = Self.stoppedCard(log: palOnNTSC, applying: true, forPAL: true)
+            check("stopped: a PAL mode on an NTSC camera says so", stopped?.title == "Stopped: this mode is for PAL cameras"
+                  && stopped?.detail == "Your camera is set to NTSC, so the kit refused step 4 of 8. Two earlier steps are still in the camera's memory.",
+                  (stopped?.title ?? "no card") + " / " + (stopped?.detail ?? ""))
+            check("stopped: the way back ends with a fresh Check", stopped?.lines.count == 4 && stopped?.lines[2] == "In step 03, pick a mode without PAL in its name"
+                  && stopped?.lines.last == "Reconnect the cable and run Check camera again")
+            stopped = Self.stoppedCard(log: "Step 3 of 7: H5, apply\nThe sensor step wrote nothing. One cause: the camera is set to PAL (Setup, NTSC/PAL Selector).\n" + tail.replacingOccurrences(of: "step 4 (A5)", with: "step 3 (H5)"), applying: true, forPAL: false)
+            check("stopped: an NTSC mode on a PAL camera says so", stopped?.title == "Stopped: this mode is for NTSC cameras" && stopped?.lines[2] == "In step 03, pick the mode with PAL in its name", stopped?.title ?? "no card")
+            stopped = Self.stoppedCard(log: "Step 1 of 6: L13\nSTOPPED at step 1 (L13): nothing was written. Most likely a movie buffer is open (the camera was in movie mode since it was\n", applying: true, forPAL: false)
+            check("stopped: a camera that has been in movie mode says so", stopped?.title == "Stopped: the camera has been in movie mode"
+                  && stopped?.detail.hasSuffix("Nothing was written to the camera.") == true, stopped?.detail ?? "no card")
+            stopped = Self.stoppedCard(log: "Step 5 of 7: K16\n" + tail.replacingOccurrences(of: "step 4 (A5)", with: "step 5 (K16)").replacingOccurrences(of: "The 2 step(s)", with: "The 4 step(s)"), applying: true, forPAL: false)
+            check("stopped: any other stop names the step and what is left", stopped?.title == "Apply stopped at step 5 of 7"
+                  && stopped?.detail.contains("Four earlier steps are still in the camera's memory.") == true && stopped?.lines.count == 3, stopped?.detail ?? "no card")
+            check("stopped: a run that ended another way gets no card", Self.stoppedCard(log: "Traceback (most recent call last):\n", applying: true, forPAL: false) == nil)
+            let early = "Stage zv_one_session_apply4224: stopped (StopTest: the camera did not come back as a service device within 5 seconds)\n\nSTOPPED before the first step: before the first step: the camera did not come back as a service device within 5 seconds. Nothing was sent.\n"
+            stopped = Self.earlyStopCard(log: early, readOnly: false, then: "Apply")
+            check("stopped early: a camera that would not switch says so, and that nothing was sent",
+                  stopped?.title == "Stopped: the camera didn't switch to service mode" && stopped?.detail.hasSuffix("Nothing was sent to the camera.") == true
+                  && stopped?.lines.last == "Run Check camera again, then Apply", (stopped?.title ?? "no card") + " / " + (stopped?.detail ?? ""))
+            stopped = Self.earlyStopCard(log: "Stage zv_one_session_apply4224: stopped (StopTest: macOS could not unmount the camera's memory card (disk5: Unmount of disk5 failed). Close any app showing it\nSTOPPED before the first step: before the first step: macOS could not unmount the camera's memory card. Nothing was sent.\n", readOnly: false, then: "Apply")
+            check("stopped early: a Mac still using the card says so", stopped?.title == "Stopped: your Mac was using the memory card", stopped?.title ?? "no card")
+            stopped = Self.earlyStopCard(log: "Stage zv_check: stopped (StopTest: the camera did not come back as a service device within 5 seconds)\n", readOnly: true, then: nil)
+            check("stopped early: the same for a Check, which writes nothing", stopped?.title == "Stopped: the camera didn't switch to service mode"
+                  && stopped?.detail.hasSuffix("Nothing was written to the camera.") == true && stopped?.lines.last == "Run Check camera again")
+            check("stopped early: a stop at a step is left to the other card", Self.earlyStopCard(log: palOnNTSC + "Stage zv_one_session_apply4224pal25: stopped (StopTest: step 4 (A5): NOTHING WRITTEN; the steps after it were not sent)\n", readOnly: false, then: "Apply") == nil
+                  && Self.stoppedCard(log: early, applying: true, forPAL: false) == nil)
+            // With ALB_EARLY_LOG=<a real log of a run that stopped before its first step>: what the card says for it.
+            if let path = ProcessInfo.processInfo.environment["ALB_EARLY_LOG"], let real = try? String(contentsOfFile: path, encoding: .utf8) {
+                let card = Self.earlyStopCard(log: real, readOnly: false, then: "Apply")
+                lines.append("      real early-stop log: " + (card.map { $0.title + " | " + $0.detail + " | " + $0.lines.joined(separator: " / ") } ?? "no card"))
+            }
+            // With ALB_STOPPED_LOG=<a real log>: what the card says for it (as an apply of a PAL mode, then as its put back).
+            if let path = ProcessInfo.processInfo.environment["ALB_STOPPED_LOG"], let real = try? String(contentsOfFile: path, encoding: .utf8) {
+                for applying in [true, false] {
+                    let card = Self.stoppedCard(log: real, applying: applying, forPAL: true)
+                    lines.append("      real log, as \(applying ? "an apply" : "a put back"): " + (card.map { $0.title + " | " + $0.detail } ?? "no card"))
+                }
+            }
+
+            // 13. With ALB_MODES_FILE=<a modes.json written by kit_modes.py>: the app reads it, groups it and picks a mode.
+            if let path = ProcessInfo.processInfo.environment["ALB_MODES_FILE"] {
+                let file = (try? Data(contentsOf: URL(fileURLWithPath: path))).flatMap { try? JSONDecoder().decode(KitModes.self, from: $0) }
+                check("a modes file from kit_modes.py is read", file.map { !$0.modes.isEmpty && $0.modes.allSatisfy(Self.runnable) } ?? false)
+                if let file {
+                    modes[cam.id] = file.modes
+                    chosen[cam.id] = nil
+                    for g in groups {
+                        lines.append("      " + (g.date.map { (g.new ? "New · added " : "Added ") + Self.day($0) } ?? "In this kit")
+                                     + ": " + g.modes.map { rowName($0) + ($0.notRun ? " (not run yet)" : "") }.joined(separator: " | "))
+                    }
+                    lines.append("      title: " + (allOpenGate ? "Choose an open gate mode" : "Choose a mode") + "   picked first: " + rowName(mode))
+                    lines.append("      not run yet: " + (offered.filter { notRunYet($0) }.map { rowName($0) }.joined(separator: " | ").nilIfEmpty ?? "none")
+                                 + "   has run: " + (offered.filter { hasRun($0) }.map { rowName($0) }.joined(separator: " | ").nilIfEmpty ?? "none"))
+                    lines.append("      PAL modes: " + (offered.filter(\.forPAL).map { rowName($0) }.joined(separator: " | ").nilIfEmpty ?? "none"))
+                    lines.append("      known problems: " + (offered.filter { problem($0) != nil }.map { rowName($0) }.joined(separator: " | ").nilIfEmpty ?? "none")
+                                 + "   only-main note on: " + (offered.filter { onlyMainWorks($0) != nil }.map { rowName($0) }.joined(separator: " | ").nilIfEmpty ?? "none"))
+                }
+            }
+
+            let passed = lines.filter { $0.hasPrefix("PASS") }.count
+            lines.append(lines.contains { $0.hasPrefix("FAIL") } ? "SOME CHECKS FAILED" : "ALL \(passed) CHECKS PASSED")
+            try? lines.joined(separator: "\n").appending("\n").write(toFile: report, atomically: true, encoding: .utf8)
+            try? fm.removeItem(at: support)
+            NSApp.terminate(nil)
+        }
+    }
 }
 
 // MARK: - Look
@@ -815,6 +2123,16 @@ enum Theme {
     static let faint = Color.white.opacity(0.36)
     static let good = Color(red: 0.37, green: 0.82, blue: 0.54)
     static let bad = Color(red: 1.0, green: 0.47, blue: 0.44)
+    /// "Not run on a camera yet": a caution, not an error.
+    static let warn = Color(red: 0.88, green: 0.66, blue: 0.29)
+    /// A raised surface: the mode box and its list.
+    static let raised = Color(red: 0.137, green: 0.137, blue: 0.145)
+}
+
+/// Where step 3's mode box sits in the window, so its list can open right under it, above everything else.
+struct ModeBoxKey: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? = nil
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = value ?? nextValue() }
 }
 
 /// The window's own blurred, see-through background (the sidebar).
@@ -828,22 +2146,6 @@ struct Glass: NSViewRepresentable {
         return v
     }
     func updateNSView(_ v: NSVisualEffectView, context: Context) {}
-}
-
-struct Switch: View {
-    @Binding var isOn: Bool
-    var body: some View {
-        Button { isOn.toggle() } label: {
-            Capsule()
-                .fill(isOn ? Theme.accent : Color.white.opacity(0.14))
-                .frame(width: 38, height: 22)
-                .overlay(alignment: isOn ? .trailing : .leading) {
-                    Circle().fill(.white).frame(width: 18, height: 18).padding(2)
-                }
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(isOn ? "On" : "Off")
-    }
 }
 
 struct PillButton: ButtonStyle {
@@ -867,6 +2169,8 @@ struct PillButton: ButtonStyle {
 struct StepCard<Content: View>: View {
     let number: Int
     let title: String
+    /// A quiet link at the right end of the title row, e.g. the kit author's notes.
+    var link: (label: String, open: () -> Void)? = nil
     @ViewBuilder var content: Content
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -875,6 +2179,17 @@ struct StepCard<Content: View>: View {
                     .frame(width: 24, height: 24)
                     .background(Theme.accent.opacity(0.16), in: Circle())
                 Text(title).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
+                if let link {
+                    Spacer(minLength: 8)
+                    Button(action: link.open) {
+                        HStack(spacing: 4) {
+                            Text(link.label)
+                            Image(systemName: "arrow.up.right").font(.system(size: 9, weight: .semibold))
+                        }
+                        .font(.system(size: 12)).foregroundStyle(Theme.faint).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
             }
             content.padding(.leading, 29)
         }
@@ -891,6 +2206,8 @@ struct PromptRow: View {
     var number: Int? = nil
     let mark: Mark?
     let text: String
+    /// The text's colour when the mark alone doesn't say it: bright for the step to do now, faint for a later one.
+    var tone: Color? = nil
     var body: some View {
         HStack(alignment: .top, spacing: 9) {
             if let number {
@@ -900,7 +2217,7 @@ struct PromptRow: View {
                 markView.frame(width: 18, height: 18)
             }
             Text(text).font(.system(size: 13))
-                .foregroundStyle(mark == .done ? Theme.accent : (mark == .later ? Theme.faint : (mark == .failed ? Theme.text : Theme.dim)))
+                .foregroundStyle(mark == .done ? Theme.accent : (tone ?? (mark == .later ? Theme.faint : (mark == .failed ? Theme.text : Theme.dim))))
                 .fixedSize(horizontal: false, vertical: true)
             if number != nil, mark != nil {
                 Spacer(minLength: 6)
@@ -950,6 +2267,37 @@ struct PasswordField: NSViewRepresentable {
     }
 }
 
+/// The field for an answer to a kit's question. Takes the keyboard when it appears and sends on Return; what is typed
+/// goes into `box` until then.
+struct AnswerField: NSViewRepresentable {
+    let box: AnswerBox
+    let onSubmit: () -> Void
+    func makeNSView(context: Context) -> NSTextField {
+        let f = NSTextField()
+        f.placeholderString = "Type your answer"
+        f.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
+        f.bezelStyle = .roundedBezel
+        f.delegate = context.coordinator
+        f.target = context.coordinator
+        f.action = #selector(Coordinator.submit)
+        DispatchQueue.main.async { f.window?.makeFirstResponder(f) }
+        return f
+    }
+    func updateNSView(_ f: NSTextField, context: Context) {
+        context.coordinator.parent = self
+        if box.text.isEmpty && !f.stringValue.isEmpty { f.stringValue = "" }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: AnswerField
+        init(_ parent: AnswerField) { self.parent = parent }
+        func controlTextDidChange(_ note: Notification) {
+            if let f = note.object as? NSTextField { parent.box.text = f.stringValue }
+        }
+        @objc func submit() { parent.onSubmit() }
+    }
+}
+
 /// The measured height of everything above the log.
 struct ContentHeight: PreferenceKey {
     static var defaultValue: CGFloat = 0
@@ -962,7 +2310,8 @@ struct ContentView: View {
     var statusColor: Color {
         if m.running != nil { return Theme.accent }
         if m.failed { return Theme.bad }
-        if m.status.contains("READY") || m.status.contains("finished") || m.status.hasPrefix("Open gate is on") { return Theme.good }
+        if m.status.contains("READY") || m.status.contains("finished") || m.status.hasPrefix("Open gate is on")
+            || m.status.hasPrefix("Applied") { return Theme.good }
         return Theme.faint
     }
 
@@ -987,9 +2336,26 @@ struct ContentView: View {
             Rectangle().fill(Theme.line).frame(width: 1)
             detail
         }
+        .overlayPreferenceValue(ModeBoxKey.self) { box in
+            GeometryReader { g in
+                if m.modeMenu, let box {
+                    let r = g[box]
+                    // Under the box when the whole list fits there; otherwise moved up just far enough to show all of
+                    // it (as a pop-up menu does), so the last group is never hidden below the window's edge.
+                    let height = min(modeListHeight, g.size.height - 24)
+                    let top = max(12, min(r.maxY + 4, g.size.height - height - 12))
+                    ZStack(alignment: .topLeading) {
+                        Color.clear.contentShape(Rectangle()).onTapGesture { m.modeMenu = false }
+                        modeList.frame(width: r.width, height: height).offset(x: r.minX, y: top)
+                    }
+                }
+            }
+        }
         .overlay { if let p = m.prompt { promptOverlay(p) } }
+        .overlay { if let r = m.report { reportOverlay(r) } }
         .overlay { if let d = m.dialog { dialogOverlay(d) } }
         .overlay { if let u = m.update { updateOverlay(u) } }
+        .overlay { if let q = m.question { questionOverlay(q) } }
         .frame(minWidth: 700, minHeight: minHeight)
         .background(Theme.bg)
         .ignoresSafeArea()
@@ -1005,7 +2371,9 @@ struct ContentView: View {
 
     /// The plug / unplug prompt over a dimmed window. It takes every click, so nothing behind it can be pressed.
     func promptOverlay(_ p: USBPrompt) -> some View {
-        let back = p.sawUnplug && m.usb == .drive
+        // Back on USB after being away. The movie-mode card goes by what it watched the cable do.
+        let back = p.kind == .movie ? p.cable == .back : (p.sawUnplug && m.usb == .drive)
+        let canEject = p.kind == .done && p.mounted && !p.ejected && !p.ejecting && p.cable != .out
         return ZStack {
             Color.black.opacity(0.55).contentShape(Rectangle()).onTapGesture {}
             VStack(alignment: .leading, spacing: 12) {
@@ -1031,7 +2399,27 @@ struct ContentView: View {
                 } else if p.kind == .done {
                     VStack(alignment: .leading, spacing: 7) {
                         ForEach(Array(p.lines.enumerated()), id: \.offset) { i, line in
-                            PromptRow(mark: i == 0 ? .done : .bullet, text: line)
+                            if i > 0 {
+                                PromptRow(mark: .bullet, text: line)
+                            } else if p.ejecting {
+                                PromptRow(mark: .waiting, text: "Ejecting the camera…", tone: Theme.text)
+                            } else if p.cable == .out {
+                                PromptRow(mark: .done, text: line)
+                            } else if p.mounted {
+                                // The first line is only ticked once it is true: the card is out of the Mac's hands.
+                                PromptRow(mark: .later, text: "Eject the camera before you unplug it", tone: Theme.text)
+                            } else if p.ejected {
+                                PromptRow(mark: .done, text: "Ejected. You can unplug the camera now")
+                            } else if p.cable == .settling || p.mountPending {
+                                PromptRow(mark: .waiting, text: "Waiting for the camera to come back on USB", tone: Theme.dim)
+                            } else {
+                                PromptRow(mark: .done, text: line)
+                            }
+                        }
+                        if let why = p.ejectError {
+                            Text("Couldn't eject it: \(why) Close anything that is using the card, then try again.")
+                                .font(.system(size: 12)).foregroundStyle(Theme.bad).fixedSize(horizontal: false, vertical: true)
+                                .padding(.leading, 27)
                         }
                     }
                     .padding(.leading, 35)
@@ -1052,7 +2440,26 @@ struct ContentView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
                     }
-                    HStack { Spacer(); Button("OK") { m.prompt = nil }.buttonStyle(PillButton(primary: true)) }
+                    // What nobody has to do: the camera's own check (after an apply), and a report for the kit's author.
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("Optional").font(.system(size: 11)).foregroundStyle(Theme.faint).padding(.bottom, 5)
+                        if p.offerCheck {
+                            optionRow("camera", "Check with the camera",
+                                      m.appliedMain ? "Clears a glitchy screen and confirms open gate" : "Clears a glitchy screen and saves a reading") { m.openCheck() }
+                        } else if p.checked {
+                            optionRow("camera", "Checked with the camera", "The reading is saved with this run's records", done: true) {}
+                        }
+                        optionRow("paperplane", "Send a report", "Tell the kit's author how it went, working or not") { m.openReport() }
+                        Rectangle().fill(Theme.line).frame(height: 1)
+                    }
+                    HStack {
+                        Spacer()
+                        if canEject {
+                            Button("Eject camera") { m.ejectCamera() }.buttonStyle(PillButton(primary: true))
+                        } else {
+                            Button("OK") { m.prompt = nil }.buttonStyle(PillButton(primary: true, enabled: !p.ejecting)).disabled(p.ejecting)
+                        }
+                    }
                 } else if p.kind == .advice {
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(Array(p.lines.enumerated()), id: \.offset) { i, line in
@@ -1061,14 +2468,19 @@ struct ContentView: View {
                     }
                     HStack(spacing: 8) {
                         Spacer()
+                        Button("Send a report") { m.prompt = nil; m.openReport() }.buttonStyle(PillButton())
                         Button("Show log") { m.showDetails = true; m.prompt = nil }.buttonStyle(PillButton())
                         Button("OK") { m.prompt = nil }.buttonStyle(PillButton(primary: true))
                     }
                 } else if p.kind == .replug {
                     VStack(alignment: .leading, spacing: 7) {
-                        PromptRow(mark: p.sawUnplug ? .done : .waiting, text: p.sawUnplug ? "Unplugged" : "Unplug the cable")
+                        // Ticked only when the Mac watched the camera leave. A camera that was already off USB when the
+                        // card opened gives the Mac nothing to watch, so that line stays an instruction.
+                        PromptRow(mark: p.sawLeave ? .done : (p.sawUnplug ? .bullet : .waiting),
+                                  text: p.sawLeave ? "Unplugged" : "Unplug the cable", tone: p.sawLeave ? nil : Theme.text)
                         PromptRow(mark: back ? .done : (p.sawUnplug ? .waiting : .later),
-                                  text: back ? "Back as a USB drive" : "Reconnect the cable")
+                                  text: back ? "Back as a USB drive" : "Reconnect the cable",
+                                  tone: back || !p.sawUnplug ? nil : Theme.text)
                     }
                     .padding(.leading, 35)
                     if m.running == nil {
@@ -1076,22 +2488,29 @@ struct ContentView: View {
                     }
                 } else {
                     VStack(alignment: .leading, spacing: 8) {
-                        PromptRow(number: 1, mark: p.sawUnplug ? .done : .waiting, text: "Unplug the cable")
+                        // Lines 1 and 4 are ticked when the Mac sees the cable go and come back. The app can't see the
+                        // camera's mode or its screen, so lines 2 and 3 are never ticked: they light up when it is their turn.
+                        let out = p.cable == .out || p.cable == .back
+                        PromptRow(number: 1, mark: out ? .done : .waiting, text: out ? "Unplugged" : "Unplug the cable",
+                                  tone: out ? nil : Theme.text)
                         PromptRow(number: 2, mark: nil, text: m.camera.id == "zve1"
                                   ? "Press Still/Movie/S&Q until the camera is in movie mode (XAVC HS 4K or XAVC S 4K, 24p)"
-                                  : "Switch the camera to movie mode, 4K at 24p")
-                        PromptRow(number: 3, mark: nil, text: "Look at the rear screen for 5 seconds — right, or glitchy?")
-                        PromptRow(number: 4, mark: back ? .done : (p.sawUnplug ? .waiting : .later),
-                                  text: "Reconnect the cable, still in movie mode")
+                                  : "Switch the camera to movie mode, 4K at 24p", tone: out ? Theme.text : Theme.faint)
+                        PromptRow(number: 3, mark: nil, text: "Look at the rear screen for 5 seconds — right, or glitchy?",
+                                  tone: out ? Theme.text : Theme.faint)
+                        PromptRow(number: 4, mark: back ? .done : (out ? .waiting : .later),
+                                  text: back ? "Back as a USB drive" : "Reconnect the cable, still in movie mode",
+                                  tone: back || !out ? nil : Theme.text)
                     }
                     HStack(spacing: 8) {
                         Spacer()
-                        Button("Skip") { m.skipMovieCheck() }.buttonStyle(PillButton())
+                        Button("Back") { m.closeCheck() }.buttonStyle(PillButton())
                         Button("Run the check") { m.run(.dump) }
                             .buttonStyle(PillButton(primary: true, enabled: back))
                             .disabled(!back)
                     }
-                    Text(back ? "The camera is back." : "Unlocks once you've unplugged and reconnected the camera")
+                    Text(back ? "The camera is back" : (p.cable == .out ? "Unlocks when the camera is plugged back in"
+                                                                             : "Waiting for you to unplug the cable"))
                         .font(.system(size: 11.5)).foregroundStyle(Theme.faint)
                         .frame(maxWidth: .infinity, alignment: .trailing)
                 }
@@ -1149,7 +2568,7 @@ struct ContentView: View {
         let rows: [(doing: String, done: String)] = [
             ("Downloading \(new)", "Downloaded \(new)"),
             ("Still for firmware \(m.camera.firmware)", "Still for firmware \(m.camera.firmware)"),
-            ("Asks the same questions the app answers", "Asks the same questions the app answers"),
+            ("Asks only questions the app can answer or show you", "Asks only questions the app can answer or show you"),
             ("Running its no-camera practice run and self-test", "Passed its no-camera practice run and self-test"),
             ("Switching to the new kit", "Switched to the new kit"),
         ]
@@ -1214,20 +2633,32 @@ struct ContentView: View {
         }
     }
 
+    /// The caution the Apply dialog adds: what owners have reported about this mode, or that its author has not run it.
+    func dialogWarning(_ action: Action) -> (text: String, color: Color)? {
+        guard action == .apply else { return nil }
+        if let known = m.problem(m.mode) { return (known.warning, Theme.bad) }
+        if m.mode.forPAL { return ("This mode is for cameras set to PAL. On an NTSC camera it stops partway and needs a battery pull.", Theme.warn) }
+        return m.notRunYet(m.mode) ? ("The kit's author says this mode has not run on a camera yet.", Theme.warn) : nil
+    }
+
     /// What the dialog says for each action: icon, title, one-line summary, checklist (true = already true), button.
     func dialogContent(_ action: Action) -> (icon: String, title: String, detail: String, lines: [(Bool, String)], button: String) {
         let name = m.camera.name
+        let what = m.sentenceName(m.mode)
         switch action {
         case .apply:
-            return ("bolt", "Apply open gate to the \(name)?", "Writes to the camera's memory, not its firmware. A battery pull undoes it.",
+            return ("bolt", "Apply \(what) to the \(name)?", "Writes to the camera's memory, not its firmware. A battery pull undoes it.",
                     [(true, "Check passed — camera is READY"),
-                     (false, "Keep the camera in Stills mode. The app asks for movie mode at the end."),
-                     (false, m.camera.id == "zve1" ? "Menu: XAVC HS 4K or XAVC S 4K at 24p, Proxy Recording off."
-                                                   : "Menu: 4K at 24p, Proxy Recording off."),
+                     (false, "Keep the camera in Stills mode until the app says it's done."),
+                     (false, (m.camera.id == "zve1" ? "Menu: XAVC HS 4K or XAVC S 4K at 24p, Proxy Recording off."
+                                                    : "Menu: 4K at 24p, Proxy Recording off.")
+                             + (m.advice(m.mode).map { " " + $0 + "." } ?? "")),
                      (false, "Keep it switched on until the app says it's finished.")],
                     "Write to camera")
         case .putback:
-            return ("arrow.uturn.backward", "Put the \(name) back to stock?", "Undoes the apply in this power-on. A battery pull does the same.",
+            return ("arrow.uturn.backward", "Put the \(name) back to stock?",
+                    m.mode.main ? "Undoes the apply in this power-on. A battery pull does the same."
+                                : "Undoes \(what) in this power-on: the mode picked in step 3 has to be the one you applied. A battery pull does the same.",
                     (m.screenSteps ? [(false, "First press C2 until the rear screen is back at 3:2.")] : [])
                     + [(false, "Keep it switched on until the app says it's finished.")],
                     "Put back")
@@ -1256,6 +2687,13 @@ struct ContentView: View {
                     }
                 }
                 VStack(alignment: .leading, spacing: 8) {
+                    if let warning = dialogWarning(d.action) {
+                        HStack(alignment: .top, spacing: 9) {
+                            Image(systemName: "exclamationmark.triangle").font(.system(size: 12)).foregroundStyle(warning.color)
+                                .frame(width: 18, height: 18)
+                            Text(warning.text).font(.system(size: 13)).foregroundStyle(warning.color).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                     ForEach(Array(c.lines.enumerated()), id: \.offset) { _, line in
                         PromptRow(mark: line.0 ? .done : .bullet, text: line.1)
                     }
@@ -1306,7 +2744,7 @@ struct ContentView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(m.running != nil)
+                .disabled(m.running != nil || m.scanning != nil)
             }
             Spacer()
         }
@@ -1371,7 +2809,7 @@ struct ContentView: View {
     }
 
     var steps: some View {
-        let idle = m.running == nil
+        let idle = m.running == nil && m.scanning == nil
         let ready = m.ready.contains(m.camera.id)
         return VStack(alignment: .leading, spacing: 10) {
             StepCard(number: 1, title: "Confirm the firmware version") {
@@ -1421,18 +2859,22 @@ struct ContentView: View {
                 }
             }
 
-            StepCard(number: 3, title: "Choose features") {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Open gate").font(.system(size: 13)).foregroundStyle(Theme.text)
-                            Text(m.camera.detail).font(.system(size: 12)).foregroundStyle(Theme.dim)
+            StepCard(number: 3, title: m.allOpenGate ? "Choose an open gate mode" : "Choose a mode",
+                     link: ("Author's notes", { NSWorkspace.shared.open(m.camera.page) })) {
+                VStack(alignment: .leading, spacing: 12) {
+                    modeBox.disabled(!idle)
+                    modeSummary
+                    if m.scanning == m.camera.id {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small).scaleEffect(0.65).frame(width: 12, height: 12)
+                            Text("Reading this kit's other modes. No camera needed, about a quarter of a minute.")
+                                .font(.system(size: 12)).foregroundStyle(Theme.faint)
                         }
-                        Spacer()
-                        Switch(isOn: $m.openGate)
+                    } else if m.heldBack > 0 {
+                        Text("\(m.heldBack) more in this kit \(m.heldBack == 1 ? "isn't" : "aren't") offered: the practice run didn't pass.")
+                            .font(.system(size: 12)).foregroundStyle(Theme.faint)
                     }
                 }
-                .disabled(!idle)
             }
 
             StepCard(number: 4, title: "Run") {
@@ -1443,13 +2885,14 @@ struct ContentView: View {
                             .disabled(!idle || !m.firmwareEntered)
                             .help("Read-only: confirms the camera matches the firmware and is ready.")
                         Button("Apply") { m.run(.apply) }
-                            .buttonStyle(PillButton(primary: ready, enabled: idle && ready && m.firmwareEntered && m.openGate))
-                            .disabled(!idle || !ready || !m.firmwareEntered || !m.openGate)
-                            .help("Writes the chosen features into the camera's memory. A battery pull undoes it.")
+                            .buttonStyle(PillButton(primary: ready, enabled: idle && ready && m.firmwareEntered))
+                            .disabled(!idle || !ready || !m.firmwareEntered)
+                            .help("Writes the mode picked in step 3 into the camera's memory. A battery pull undoes it.")
                         Button("Put back") { m.run(.putback) }
-                            .buttonStyle(PillButton(enabled: idle && m.firmwareEntered))
-                            .disabled(!idle || !m.firmwareEntered)
-                            .help("Undoes the apply in the same power-on. A battery pull does the same.")
+                            .buttonStyle(PillButton(enabled: idle && m.firmwareEntered && m.mode.putback != nil))
+                            .disabled(!idle || !m.firmwareEntered || m.mode.putback == nil)
+                            .help(m.mode.putback != nil ? "Undoes the apply in the same power-on. A battery pull does the same."
+                                                        : "The kit has no put back for this mode. A 10-second battery pull puts the camera back.")
                         if let a = m.running, !a.needsRoot {
                             Button("Stop") { m.stop() }.buttonStyle(PillButton())
                         }
@@ -1457,25 +2900,329 @@ struct ContentView: View {
                         moreMenu.disabled(!idle)
                         detailsToggle
                     }
-                    Text(ready ? "Camera is READY. Apply writes the features to its memory; a battery pull undoes it."
+                    Text(ready ? "Camera is READY. Apply writes the mode to its memory; a battery pull undoes it."
                                : (m.notReady ?? "Run Check first — Apply unlocks once the camera reports READY."))
                         .font(.system(size: 12)).foregroundStyle(!ready && m.notReady != nil ? Theme.bad : Theme.faint)
                         .fixedSize(horizontal: false, vertical: true)
+                    if m.mode.putback == nil {
+                        Text("The kit has no put back for this mode. A 10-second battery pull puts the camera back.")
+                            .font(.system(size: 12)).foregroundStyle(Theme.faint).fixedSize(horizontal: false, vertical: true)
+                    }
+                    if m.failed && idle {
+                        Button { m.openReport() } label: {
+                            Text("Something went wrong? Send a report to the kit's author")
+                                .font(.system(size: 12)).foregroundStyle(Theme.accent).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
             }
         }
     }
 
+    /// Step 3's box: the mode in use, and when it was added. Opens the list of the kit's modes.
+    var modeBox: some View {
+        let md = m.mode
+        let many = m.offered.count > 1
+        return Button { if many { m.modeMenu.toggle() } } label: {
+            HStack(spacing: 8) {
+                Text(m.rowName(md)).font(.system(size: 13)).foregroundStyle(Theme.text).lineLimit(1)
+                Spacer(minLength: 8)
+                if let added = m.addedText(md) {
+                    Text(added).font(.system(size: 12)).foregroundStyle(Theme.faint).lineLimit(1)
+                }
+                if many {
+                    Image(systemName: "chevron.up.chevron.down").font(.system(size: 10, weight: .medium)).foregroundStyle(Theme.faint)
+                }
+            }
+            .padding(.horizontal, 12).frame(height: 34)
+            .background(Theme.raised, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(m.modeMenu ? Theme.accent.opacity(0.6) : Theme.line, lineWidth: 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .anchorPreference(key: ModeBoxKey.self, value: .bounds) { $0 }
+        .help(md.says.isEmpty ? "The mode Apply will write" : "From the kit: " + md.says)
+        .accessibilityLabel("Mode: \(m.rowName(md))")
+    }
+
+    /// Under the box: the file's size drawn next to stock 4K, and what to know about the mode in a few quiet lines.
+    var modeSummary: some View {
+        let md = m.mode
+        let sized = md.width != nil && md.height != nil
+        return HStack(alignment: .top, spacing: 16) {
+            if let w = md.width, let h = md.height {
+                // Stock 4K is 120 points wide, unless the mode's file is so much wider that both have to shrink.
+                let scale = min(120.0 / 3840.0, 150.0 / Double(w))
+                VStack(alignment: .leading, spacing: 4) {
+                    ZStack(alignment: .topLeading) {
+                        RoundedRectangle(cornerRadius: 2).fill(Theme.accent.opacity(0.16))
+                            .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(Theme.accent, lineWidth: 1.5))
+                            .frame(width: Double(w) * scale, height: Double(h) * scale)
+                        RoundedRectangle(cornerRadius: 2).fill(Theme.raised)
+                            .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(Theme.faint, style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
+                            .frame(width: 3840 * scale, height: 2160 * scale)
+                    }
+                    .accessibilityLabel("The file's size next to stock 4K")
+                    Text("Dashed: stock 4K").font(.system(size: 11)).foregroundStyle(Theme.faint)
+                }
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(md.main && m.camera.detail.contains("×") ? m.camera.detail
+                     : (sized ? "\(md.width!) × \(md.height!)" : m.rowName(md)))
+                    .font(.system(size: 13)).foregroundStyle(Theme.text)
+                // The drawing in a number. (When the box above already says when the mode was added, that isn't repeated.)
+                if let w = md.width, let h = md.height, w * h > 3840 * 2160 {
+                    Text("\(Int((Double(w * h) / Double(3840 * 2160) * 100 - 100).rounded()))% more pixels than stock 4K")
+                        .font(.system(size: 12)).foregroundStyle(Theme.dim)
+                }
+                if md.main {
+                    Text("The kit's main mode").font(.system(size: 12)).foregroundStyle(Theme.dim)
+                }
+                if let known = m.problem(md) {
+                    Text(known.text).font(.system(size: 12)).foregroundStyle(Theme.bad)
+                    Text(known.advice).font(.system(size: 12)).foregroundStyle(Theme.dim)
+                    Button { if let url = URL(string: known.url) { NSWorkspace.shared.open(url) } } label: {
+                        HStack(spacing: 3) {
+                            Text("Read the reports")
+                            Image(systemName: "arrow.up.right").font(.system(size: 9, weight: .semibold))
+                        }
+                        .font(.system(size: 12)).foregroundStyle(Theme.accent).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                } else if m.notRunYet(md) {
+                    Text("Not run on a camera yet").font(.system(size: 12)).foregroundStyle(Theme.warn)
+                    if let only = m.onlyMainWorks(md) {
+                        Text(only).font(.system(size: 12)).foregroundStyle(Theme.dim)
+                    }
+                } else if let advice = m.advice(md) {
+                    Text(advice).font(.system(size: 12)).foregroundStyle(Theme.dim)
+                }
+                if md.forPAL {
+                    Text("For cameras set to PAL. On an NTSC camera the Apply stops partway.")
+                        .font(.system(size: 12)).foregroundStyle(Theme.warn).fixedSize(horizontal: false, vertical: true)
+                }
+                if let hint = md.hint {
+                    Text(hint).font(.system(size: 12)).foregroundStyle(Theme.dim)
+                }
+                // A mode with nothing else to go by gets the kit author's own sentence.
+                if !sized, !md.main, !md.says.isEmpty {
+                    Text("From the kit: " + md.says).font(.system(size: 12)).foregroundStyle(Theme.faint)
+                        .lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.top, sized ? 2 : 0)
+        }
+    }
+
+    /// The list under step 3's box: the kit's modes under the day each was added, newest first.
+    /// The height the list needs to show every group and mode without scrolling.
+    var modeListHeight: CGFloat {
+        let groups = m.groups
+        return CGFloat(groups.count) * 30 + CGFloat(groups.reduce(0) { $0 + $1.modes.count }) * 32 + 16
+    }
+
+    var modeList: some View {
+        let groups = m.groups
+        let current = m.mode
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(groups) { g in
+                    HStack(spacing: 0) {
+                        Circle().fill(g.new ? Theme.accent : Color.clear).frame(width: 6, height: 6).frame(width: 24)
+                        Text(g.date.map { (g.new ? "New · added " : "Added ") + Self.day($0) } ?? "In this kit")
+                            .font(.system(size: 12, weight: g.new ? .medium : .regular)).foregroundStyle(g.new ? Theme.text : Theme.dim)
+                        Spacer(minLength: 8)
+                        if g.new {
+                            Text(g.modes.count == 1 ? "1 new mode" : "\(g.modes.count) new modes").font(.system(size: 11)).foregroundStyle(Theme.faint)
+                        }
+                    }
+                    .padding(.horizontal, 8).frame(height: 28, alignment: .bottom).padding(.bottom, 2)
+                    ForEach(g.modes) { md in
+                        Button { m.choose(md) } label: {
+                            HStack(spacing: 0) {
+                                Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.accent)
+                                    .opacity(md == current ? 1 : 0).frame(width: 24)
+                                Text(m.rowName(md)).font(.system(size: 13)).foregroundStyle(Theme.text).lineLimit(1)
+                                Spacer(minLength: 8)
+                                if let known = m.problem(md) {
+                                    Text(known.label).font(.system(size: 12)).foregroundStyle(Theme.bad).lineLimit(1)
+                                } else {
+                                    Text([md.main ? "Main mode" : nil, md.forPAL ? "PAL cameras" : nil,
+                                          m.notRunYet(md) ? (md.main || md.forPAL ? "not run yet" : "Not run yet") : nil]
+                                            .compactMap { $0 }.joined(separator: " · "))
+                                        .font(.system(size: 12)).foregroundStyle(Theme.faint).lineLimit(1)
+                                }
+                            }
+                            .padding(.horizontal, 8).frame(height: 30)
+                            .background(m.hoverMode == md.id ? Color.white.opacity(0.06) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .frame(height: 32)
+                        .onHover { inside in
+                            if inside { m.hoverMode = md.id } else if m.hoverMode == md.id { m.hoverMode = nil }
+                        }
+                    }
+                }
+            }
+            .padding(4)
+        }
+        .background(Theme.raised, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.white.opacity(0.14), lineWidth: 1))
+        .shadow(color: .black.opacity(0.35), radius: 12, y: 6)
+    }
+
+    /// One row of a card's "Optional" list: what it is, what it is for, and the way in.
+    func optionRow(_ symbol: String, _ label: String, _ about: String, done: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 0) {
+                Rectangle().fill(Theme.line).frame(height: 1)
+                HStack(spacing: 10) {
+                    Image(systemName: done ? "checkmark" : symbol).font(.system(size: 13)).foregroundStyle(done ? Theme.accent : Theme.dim)
+                        .frame(width: 18)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(label).font(.system(size: 13)).foregroundStyle(done ? Theme.accent : Theme.text)
+                        Text(about).font(.system(size: 12)).foregroundStyle(Theme.faint).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 8)
+                    if !done { Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.faint) }
+                }
+                .padding(.vertical, 8)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(done)
+    }
+
+    /// One numbered step of the report card: what to do, a line about it, and its button (or its tick).
+    func reportRow<Trailing: View>(_ number: Int, _ title: String, _ about: String, done: Bool,
+                                   @ViewBuilder trailing: () -> Trailing) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            Text("\(number)").font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.accent)
+                .frame(width: 18, height: 18).background(Theme.accent.opacity(0.16), in: Circle())
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.system(size: 13)).foregroundStyle(done ? Theme.accent : Theme.text)
+                Text(about).font(.system(size: 12)).foregroundStyle(Theme.faint).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            trailing()
+        }
+    }
+
+    /// The report card: three steps, each ticked when it has really happened. The app saves a file and opens the kit's
+    /// page; posting is the user's own act.
+    func reportOverlay(_ r: Report) -> some View {
+        let canRead = m.running == nil && m.usb == .drive
+        let tick = Image(systemName: "checkmark").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.accent)
+        return ZStack {
+            Color.black.opacity(0.55).contentShape(Rectangle()).onTapGesture {}
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .top, spacing: 11) {
+                    Image(systemName: "paperplane").font(.system(size: 18)).foregroundStyle(Theme.accent).frame(width: 24)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Send a report to the kit's author").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
+                        Text("Working or not, a report helps the author. The app sends nothing itself: it saves one file, and you post it.")
+                            .font(.system(size: 12)).foregroundStyle(Theme.dim).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                VStack(alignment: .leading, spacing: 12) {
+                    reportRow(1, m.hasReading ? "Reading saved" : "Take a reading from the camera",
+                              m.hasReading ? "The camera's own record goes into the report"
+                                           : (canRead ? "Optional. Skip it if the camera is frozen."
+                                                      : "Optional. Plug the camera in to take one, or skip it."),
+                              done: m.hasReading) {
+                        if m.hasReading { tick } else {
+                            Button("Take reading") { m.takeReading() }.buttonStyle(PillButton(enabled: canRead, compact: true)).disabled(!canRead)
+                        }
+                    }
+                    reportRow(2, r.saved != nil ? "Saved" : "Save the report to your Desktop",
+                              r.saved?.lastPathComponent ?? "The app's log and the kit's records from the last 6 hours",
+                              done: r.saved != nil) {
+                        if r.saving {
+                            ProgressView().controlSize(.small).scaleEffect(0.7)
+                        } else if let file = r.saved {
+                            Button("Show file") { NSWorkspace.shared.activateFileViewerSelecting([file]) }.buttonStyle(PillButton(compact: true))
+                        } else {
+                            Button("Save report") { m.saveReport() }.buttonStyle(PillButton(compact: true))
+                        }
+                    }
+                    reportRow(3, r.opened ? "GitHub opened, summary copied" : "Post it on the kit's GitHub page",
+                              "Attach the file. A summary is copied for you to paste.", done: r.opened) {
+                        Button(r.opened ? "Open again" : "Open GitHub") { m.openKitPage() }.buttonStyle(PillButton(compact: true))
+                    }
+                }
+                .padding(.leading, 3)
+                if let failure = r.failure {
+                    Text(failure).font(.system(size: 12)).foregroundStyle(Theme.bad).fixedSize(horizontal: false, vertical: true)
+                }
+                Text(r.saved == nil ? "Your Mac user name is kept out of the app's log. Posting needs a free GitHub account."
+                     : (r.mentionsUser ? "The kit's records in this file mention your Mac user name. Look inside before you post."
+                                       : "Your Mac user name is not in the file. Posting needs a free GitHub account."))
+                    .font(.system(size: 12)).foregroundStyle(r.saved != nil && r.mentionsUser ? Theme.warn : Theme.faint)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack { Spacer(); Button("Close") { m.report = nil }.buttonStyle(PillButton()) }
+            }
+            .padding(18)
+            .frame(width: 460)
+            .background(Theme.panel, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.accent.opacity(0.45), lineWidth: 1))
+        }
+    }
+
+    /// A question from the kit that the app has no answer for, as the kit wrote it, over a dimmed window.
+    func questionOverlay(_ q: String) -> some View {
+        ZStack {
+            Color.black.opacity(0.55).contentShape(Rectangle()).onTapGesture {}
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .top, spacing: 11) {
+                    Image(systemName: "questionmark.bubble").font(.system(size: 18)).foregroundStyle(Theme.accent).frame(width: 24)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("The kit has a question").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
+                        Text("This mode asks something the app can't answer for you.")
+                            .font(.system(size: 12)).foregroundStyle(Theme.dim).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("The kit asks").font(.system(size: 11)).foregroundStyle(Theme.faint)
+                    Text(q).font(.system(size: 13, design: .monospaced)).foregroundStyle(Theme.text)
+                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                        .padding(.horizontal, 12).padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Theme.bg, in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.line, lineWidth: 1))
+                    Text("Your answer").font(.system(size: 11)).foregroundStyle(Theme.faint).padding(.top, 6)
+                    AnswerField(box: m.answerBox, onSubmit: { m.answerQuestion() }).frame(maxWidth: .infinity)
+                    Text("Your answer goes to the kit exactly as typed. Stop ends the run.")
+                        .font(.system(size: 11.5)).foregroundStyle(Theme.faint).fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 2)
+                }
+                .padding(.leading, 35)
+                HStack(spacing: 8) {
+                    Spacer()
+                    Button("Stop") { m.stopAtQuestion() }.buttonStyle(PillButton())
+                    Button("Send answer") { m.answerQuestion() }.buttonStyle(PillButton(primary: true))
+                }
+            }
+            .padding(18)
+            .frame(width: 440)
+            .background(Theme.panel, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.accent.opacity(0.45), lineWidth: 1))
+        }
+    }
+
     var moreMenu: some View {
         Menu {
-            Toggle("Rear screen and preview steps", isOn: $m.screenSteps)
-            Toggle("File says its real height", isOn: $m.headerHeight)
+            Toggle("Rear screen and preview steps", isOn: $m.screenSteps).disabled(!m.mode.toggles.contains("--no-screen"))
+            Toggle("File says its real height", isOn: $m.headerHeight).disabled(!m.mode.toggles.contains("--no-meta"))
             Divider()
             Button("Dry Run (no camera)") { m.run(.dry) }
             Button("Self-Test (no camera)") { m.run(.selftest) }
             Button("Reconnect Test (reads only)") { m.run(.reconnect) }
                 .disabled(!m.firmwareEntered)
             Divider()
+            Button("Send a Report to the Kit's Author…") { m.openReport() }
             Button("Open Results Folder") {
                 try? FileManager.default.createDirectory(at: m.resultsFolder, withIntermediateDirectories: true)
                 NSWorkspace.shared.open(m.resultsFolder)
@@ -1576,7 +3323,8 @@ struct ContentView: View {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillFinishLaunching(_ notification: Notification) {
         // A layout snapshot run can never become the active app, so it cannot take keystrokes meant for another window.
-        if ProcessInfo.processInfo.environment["ZVE1_SNAPSHOT"] != nil { NSApp.setActivationPolicy(.prohibited) }
+        let env = ProcessInfo.processInfo.environment
+        if env["ZVE1_SNAPSHOT"] != nil || env["ALB_SELFTEST"] != nil { NSApp.setActivationPolicy(.prohibited) }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }
@@ -1590,4 +3338,9 @@ struct ArcaneLanternBridgeApp: App {
             .windowResizability(.contentMinSize)
             .defaultSize(width: 720, height: 600)
     }
+}
+
+extension String {
+    /// nil for an empty string, so "?? fallback" reads naturally.
+    var nilIfEmpty: String? { isEmpty ? nil : self }
 }

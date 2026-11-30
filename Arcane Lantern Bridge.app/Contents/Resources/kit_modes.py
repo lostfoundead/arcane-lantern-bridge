@@ -1,0 +1,258 @@
+"""Arcane Lantern Bridge: which modes does this kit offer? Reads the kit's own Mac launchers and writes a list the app shows.
+
+  kit_modes.py --kit <kit folder> --prefix zv --out <modes.json> [--python <the kit's Python>] [--list]
+
+Every kit ships one launcher per mode in macos/ (open_gate_apply.command, open_gate_apply_4224x2816.command, ...). A
+launcher the app can offer is exactly two lines of shell under its comments:
+
+    cd "$(dirname "$0")" || exit 1
+    exec "$PWD/run.sh" apply <command> [--options] "$@"
+
+Anything else (a launcher with its own logic, one that goes through the read-only runner, a check) is left out. For each
+mode this records the kit author's own one-line description, the date the launcher was added (from the kit's history),
+its matching put back when the kit names one, and whether the mode's own practice run (--dry-run, no camera) passes.
+Nothing here talks to a camera, and the launchers themselves are only read, never run.
+
+--list prints the modes without practice runs or writing a file (for looking at a kit by hand).
+"""
+import argparse
+import ast
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+SCANNER = 3                                     # raise when what is written changes: the app then scans again
+EXEC = re.compile(r'^exec\s+"\$PWD/run\.sh"\s+(.*?)\s*"\$@"$')
+CD = 'cd "$(dirname "$0")" || exit 1'
+WORD = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+FLAG = re.compile(r"^--[a-z0-9][a-z0-9-]*$")
+SIZE = re.compile(r"^(\d{3,4})x(\d{3,4})$")
+SAID_SIZE = re.compile(r"(\d{4})x(\d{4}) (?:output|file|open gate)")
+CAMERA = re.compile(r"^[^:()]{1,40}\(firmware [0-9.]+\):\s*")
+NOT_RUN = re.compile(r"not (?:yet )?run\b", re.I)
+PUT_BACK_WITH = re.compile(r"Put back with ([a-z0-9_]+)")
+TOGGLES = ("--no-screen", "--no-meta")          # the two options the app's More menu switches
+NOISE = {"open", "gate", "apply", "putback", "test"}
+PLAN = re.compile(r"^\s*\d+\.\s+(\S+)\s.*\(library ([0-9a-f]{8,})\.\.\.\)\s*$", re.M)
+
+
+def launcher(path):
+    """(description, [command, option, ...]) for a launcher of the plain two-line kind, else None."""
+    said, code = "", []
+    for line in path.read_text(encoding="utf8", errors="replace").splitlines():
+        line = line.strip()
+        if line.startswith("#!") or not line:
+            continue
+        if line.startswith("#"):
+            if not said and not code:
+                said = line.lstrip("#").strip()
+            continue
+        code.append(line)
+    if len(code) != 2 or code[0] != CD:
+        return None
+    m = EXEC.match(code[1])
+    if not m:
+        return None
+    words = m.group(1).split()
+    if len(words) < 2 or words[0] != "apply" or not WORD.match(words[1]) or not all(FLAG.match(w) for w in words[2:]):
+        return None
+    return CAMERA.sub("", said), words[1:]
+
+
+def tokens(name):
+    return frozenset(t for t in name.split("_") if t not in NOISE)
+
+
+def unit(token):
+    """A token that says a fact of its own, written out: "pal25" is "PAL 25p", "300mbps" is "300 Mbps". Else None."""
+    m = re.match(r"^(pal|ntsc)(\d+)?$", token)
+    if m:
+        return m.group(1).upper() + (" %sp" % m.group(2) if m.group(2) else "")
+    m = re.match(r"^(\d+)mbps$", token)
+    if m:
+        return "%s Mbps" % m.group(1)
+    return None
+
+
+def pretty(token):
+    m = SIZE.match(token)
+    if m:
+        return "%s × %s" % m.groups()
+    return {"57": "5.7K", "57k": "5.7K", "si": "S-I", "pal": "PAL", "ntsc": "NTSC", "xavc": "XAVC", "3x2": "3:2",
+            "cardspeed": "card speed"}.get(token, token)
+
+
+def title_of(name, said):
+    """(title, width, height): the size first when the launcher's name or description gives one, then what else differs."""
+    parts = [t for t in name.split("_") if t not in ("apply",)]
+    if parts[:2] == ["open", "gate"]:
+        parts = parts[2:]
+    if "test" in parts:
+        parts.remove("test")
+        parts.append("test")
+    size = next((SIZE.match(t).groups() for t in parts if SIZE.match(t)), None)
+    if size is None:
+        m = SAID_SIZE.search(said)
+        size = m.groups() if m else None
+    # With the size shown, "5.7K" would only say it twice. Facts of their own (PAL 25p, 300 Mbps) each stand alone,
+    # after the size; the words that are left read as one phrase.
+    left = [t for t in parts if not SIZE.match(t) and not (size and t in ("57", "57k"))]
+    rest = " ".join(pretty(t) for t in left if unit(t) is None)
+    bits = (["%s × %s" % size] if size else []) + [unit(t) for t in left if unit(t)] + ([rest] if rest else [])
+    title = " · ".join(bits)
+    title = title[:1].upper() + title[1:]
+    return title, (int(size[0]) if size else None), (int(size[1]) if size else None)
+
+
+def added(kit, name):
+    """The date the launcher first appeared in the kit's history (ISO 8601), or None when the history is not there."""
+    try:
+        out = subprocess.run(["/usr/bin/git", "-C", str(kit), "log", "--no-renames", "--diff-filter=A", "--format=%cI",
+                              "--", "macos/%s.command" % name], capture_output=True, text=True, timeout=30,
+                             env=dict(os.environ, GIT_TERMINAL_PROMPT="0")).stdout.split()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out[-1] if out else None
+
+
+def questions(path):
+    """Every input(...) prompt in the script, in source order ("?" when the prompt is not a plain string)."""
+    try:
+        tree = ast.parse(path.read_text(encoding="utf8", errors="replace"))
+    except (OSError, SyntaxError):
+        return []
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "input":
+            prompt = node.args[0] if node.args else None
+            text = prompt.value if isinstance(prompt, ast.Constant) and isinstance(prompt.value, str) else "?"
+            found.append((node.lineno, node.col_offset, text))
+    return [text for _line, _col, text in sorted(found)]
+
+
+def fingerprint(plan):
+    """A short name for exactly what a mode writes: its steps, in order, each with the library the kit pins for it (as
+    the practice run's plan lists them). The same in every kit version until the author changes a step of the mode.
+    None when the plan does not list its steps that way."""
+    steps = PLAN.findall(plan)
+    if not steps:
+        return None
+    return hashlib.sha256("|".join("%s:%s" % s for s in steps).encode()).hexdigest()[:16]
+
+
+def practice(python, script, words):
+    """Runs the mode's own --dry-run (no camera, no input). Returns (passed, output)."""
+    try:
+        p = subprocess.run([python, "-u", "-I", "-B", str(script)] + words + ["--dry-run"], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=300)
+        return p.returncode == 0, p.stdout
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, str(exc)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--kit", required=True)
+    ap.add_argument("--prefix", required=True)
+    ap.add_argument("--out")
+    ap.add_argument("--python")
+    ap.add_argument("--list", action="store_true")
+    a = ap.parse_args()
+
+    kit = Path(a.kit)
+    script = kit / "windows" / "tools" / "camera_tests" / "CT6_memory_read_check" / ("%s_apply.py" % a.prefix)
+    script_text = script.read_text(encoding="utf8", errors="replace") if script.is_file() else ""
+    found = {}
+    for path in sorted((kit / "macos").glob("*.command")):
+        got = launcher(path)
+        if got:
+            found[path.stem] = got
+
+    backs = {n: w for n, (_s, w) in found.items() if "putback" in n or "putback" in w[0]}
+    applies = {n: v for n, v in found.items() if n not in backs and not n.endswith("_check") and not v[1][0].endswith("-check")}
+    by_words = {tuple(w): n for n, (_s, w) in applies.items()}
+
+    # A launcher that only adds --no-screen / --no-meta to another launcher's command is that mode with a switch
+    # flipped, not a mode of its own: the app's More menu has the two switches.
+    switches, variants = {}, set()
+    for name, (_said, words) in applies.items():
+        extra = [w for w in words[1:] if w in TOGGLES]
+        base = tuple(w for w in words if w not in TOGGLES)
+        if extra and base in by_words and by_words[base] != name:
+            switches.setdefault(by_words[base], set()).update(extra)
+            variants.add(name)
+
+    main_name = "open_gate_apply" if "open_gate_apply" in applies else by_words.get(("apply",))
+    modes = []
+    for name, (said, words) in applies.items():
+        if name in variants:
+            continue
+        title, width, height = title_of(name, said)
+        is_main = name == main_name
+        toggles = set(switches.get(name, ()))
+        if is_main:                              # the main mode keeps both switches wherever the script has them
+            toggles.update(t for t in TOGGLES if ('"%s"' % t) in script_text or ("'%s'" % t) in script_text)
+        named = PUT_BACK_WITH.search(said)
+        back = named.group(1) if named and named.group(1) in backs else None
+        if back is None:
+            same = [b for b in backs if tokens(b) == tokens(name)]
+            back = same[0] if len(same) == 1 else None
+        modes.append({
+            "id": name, "command": words[0], "flags": words[1:], "says": said, "main": is_main,
+            "title": title or ("Open gate" if name.startswith("open_gate") else name.replace("_", " ").capitalize()),
+            "openGate": name.startswith("open_gate"), "width": width, "height": height,
+            "notRun": bool(NOT_RUN.search(said)),
+            # A mode for cameras set to PAL: its launcher is named so, takes --pal, or says so.
+            "region": "pal" if (any(re.match(r"^pal\d*$", t) for t in name.split("_")) or "--pal" in words
+                                or re.search(r"\bset to PAL\b|\bPAL only\b", said, re.I)) else None,
+            "hint": "Use a V60 or V90 card" if ("300mbps" in name or "--rate300" in words) else None,
+            "added": added(kit, name),
+            "putback": {"id": back, "command": backs[back][0], "flags": backs[back][1:]} if back else None,
+            "toggles": sorted(toggles), "closing": False, "ok": True, "why": None, "fingerprint": None,
+        })
+
+    if a.list:
+        for m in modes:
+            print("%-40s %-28s %s%s%s  %s" % (m["id"], " ".join([m["command"]] + m["flags"]), (m["added"] or "no date")[:10],
+                                              "  NOT RUN" if m["notRun"] else "", "  PAL" if m["region"] else "", m["title"]))
+        return
+
+    if a.python:
+        session = "--no-movie-session" in script_text
+        for m in modes:
+            words = [m["command"]] + m["flags"]
+            ok, out = practice(a.python, script, words)
+            m["fingerprint"] = fingerprint(out) if ok else None
+            # A kit that ends its apply with a read-only session in movie mode says so in its plan. The app then runs that
+            # session itself (see runner.sh, dump), so the same practice run has to pass with --no-movie-session too.
+            m["closing"] = ok and session and bool(re.search(r"then one read-only session", out, re.I))
+            if ok and m["closing"]:
+                ok, out = practice(a.python, script, words + ["--no-movie-session"])
+            m["ok"] = ok
+            if not ok:
+                last = [ln.strip() for ln in out.splitlines() if ln.strip()]
+                m["why"] = (last[-1] if last else "no output")[:200]
+            if ok and m["putback"]:
+                back_ok, _ = practice(a.python, script, [m["putback"]["command"]] + m["putback"]["flags"])
+                if not back_ok:
+                    m["putback"] = None
+            print("%s %s: practice run %s" % ("ok  " if ok else "FAIL", m["id"], "passed" if ok else "did not pass (%s)" % m["why"]), flush=True)
+
+    try:
+        head = subprocess.run(["/usr/bin/git", "-C", str(kit), "rev-parse", "HEAD"], capture_output=True, text=True, timeout=30).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        head = ""
+    result = {"scanner": SCANNER, "commit": head, "questions": questions(script), "modes": modes}
+    out = Path(a.out)
+    tmp = out.with_suffix(".tmp")
+    tmp.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf8")
+    tmp.replace(out)
+    print("%d modes listed, %d offered." % (len(modes), sum(1 for m in modes if m["ok"])))
+
+
+if __name__ == "__main__":
+    main()

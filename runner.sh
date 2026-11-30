@@ -1,10 +1,17 @@
 #!/bin/bash
 # Arcane Lantern Bridge: runs one action of an ArcaneLantern open-gate kit and writes everything to a log file the app shows.
 #   runner.sh <action> <camera_dir> <log_file> <answers_file or -> <uid:gid or -> <prefix> <repo> <commit> [options for the kit]
-# Actions: install, update, selftest, dry, check, dump, apply, putback, reconnect.
+# Actions: install, update, modes, selftest, dry, check, dump, apply, putback, reconnect.
 #   update     switch to a newer version of the kit (commit = the new version; option: the firmware the app expects).
 #              The new kit is downloaded beside the current one and replaces it only after kit_check.py, its own
 #              no-camera dry run and its self-test all pass. Nothing is sent to a camera.
+#   modes      list the kit's own modes for the app (kit_modes.py, next to this script): reads the kit's Mac launchers and
+#              runs each mode's own --dry-run. Nothing is sent to a camera. Downloads the kit's history first (commits
+#              only, a few KB), for the date each mode was added.
+#   apply, putback and dry take "cmd=<the kit's command>" as their first option (cmd=apply4224, cmd=putback4224, ...):
+#              the mode chosen in the app. Without it they run the kit's main apply / putback.
+#   answers_file  what the kit reads its questions' answers from. The app passes a pipe and writes each answer when the
+#              kit asks: the firmware version, the YES after its own confirmation, and anything else only as the user typed it.
 #   dump       the kit's read-only dump; the app runs it after an apply, in movie mode, instead of the kit's own closing session
 #   reconnect  the app's own test (reconnect_test.py, next to this script): two read-only Checks with a software
 #              USB reconnect between them instead of a cable replug. Options: the firmware version.
@@ -107,15 +114,33 @@ if [ ! -x "$PY" ]; then
   echo "This camera's kit is not downloaded yet."
   finish 1
 fi
+if [ "$ACTION" = modes ]; then
+  HERE="$(cd "$(dirname "$0")" && pwd)"
+  if [ "$(git -C "$KIT" rev-parse --is-shallow-repository 2>/dev/null)" = true ]; then
+    echo "Downloading the kit's history (dates only) ..."
+    GIT_TERMINAL_PROMPT=0 git -C "$KIT" -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 fetch -q --filter=blob:none \
+      --unshallow origin "$(git -C "$KIT" rev-parse HEAD)" || echo "The history could not be downloaded. The modes are listed without dates."
+  fi
+  echo "Reading the kit's modes and running each one's practice run (no camera) ..."
+  /usr/bin/python3 -I -B "$HERE/kit_modes.py" --kit "$KIT" --prefix "$PREFIX" --python "$PY" --out "$CAMDIR/modes.json"
+  finish $?
+fi
+
 IN=/dev/null
 [ "$ANSWERS" != "-" ] && IN="$ANSWERS"
+# The mode chosen in the app: the kit's own command for it. Letters, digits and dashes only, as the kits name them.
+CMD=""
+case "${1:-}" in cmd=*) CMD="${1#cmd=}"; shift ;; esac
+case "$CMD" in
+  *[!a-z0-9-]*|-*) echo "runner.sh: \"$CMD\" is not a kit command. Nothing was sent."; finish 2 ;;
+esac
 case "$ACTION" in
   selftest) "$PY" -u -I -B "$TOOLS/${PREFIX}_run.py" check --selftest "$@" <"$IN" ;;
-  dry)      "$PY" -u -I -B "$TOOLS/${PREFIX}_apply.py" apply --dry-run "$@" <"$IN" ;;
+  dry)      "$PY" -u -I -B "$TOOLS/${PREFIX}_apply.py" "${CMD:-apply}" --dry-run "$@" <"$IN" ;;
   check)    "$PY" -u -I -B "$TOOLS/${PREFIX}_run.py" check --go "$@" <"$IN" ;;
   dump)     "$PY" -u -I -B "$TOOLS/${PREFIX}_run.py" dump --go "$@" <"$IN" ;;
-  apply)    "$PY" -u -I -B "$TOOLS/${PREFIX}_apply.py" apply "$@" <"$IN" ;;
-  putback)  "$PY" -u -I -B "$TOOLS/${PREFIX}_apply.py" putback "$@" <"$IN" ;;
+  apply)    "$PY" -u -I -B "$TOOLS/${PREFIX}_apply.py" "${CMD:-apply}" "$@" <"$IN" ;;
+  putback)  "$PY" -u -I -B "$TOOLS/${PREFIX}_apply.py" "${CMD:-putback}" "$@" <"$IN" ;;
   reconnect) "$PY" -u -I -B "$(dirname "$0")/reconnect_test.py" --kit "$KIT" --prefix "$PREFIX" --firmware-shown "$1" </dev/null ;;
   *) echo "runner.sh: unknown action $ACTION"; finish 2 ;;
 esac
