@@ -1,13 +1,15 @@
 #!/bin/bash
 # Arcane Lantern Bridge: runs one action of an ArcaneLantern open-gate kit and writes everything to a log file the app shows.
 #   runner.sh <action> <camera_dir> <log_file> <answers_file or -> <uid:gid or -> <prefix> <repo> <commit> [options for the kit]
-# Actions: install, update, modes, selftest, dry, check, dump, apply, putback, reconnect.
+# Actions: install, update, modes, probe, selftest, dry, check, dump, apply, putback, reconnect.
 #   update     switch to a newer version of the kit (commit = the new version; option: the firmware the app expects).
 #              The new kit is downloaded beside the current one and replaces it only after kit_check.py, its own
 #              no-camera dry run and its self-test all pass. Nothing is sent to a camera.
 #   modes      list the kit's own modes for the app (kit_modes.py, next to this script): reads the kit's Mac launchers and
 #              runs each mode's own --dry-run. Nothing is sent to a camera. Downloads the kit's history first (commits
 #              only, a few KB), for the date each mode was added.
+#   probe      a first look at a kit the app does not list yet (kit_probe.py, next to this script): fetches its launchers
+#              and scripts as text and reads them. Nothing of the kit is run. Nothing is sent to a camera.
 #   apply, putback and dry take "cmd=<the kit's command>" as their first option (cmd=apply4224, cmd=putback4224, ...):
 #              the mode chosen in the app. Without it they run the kit's main apply / putback.
 #   answers_file  what the kit reads its questions' answers from. The app passes a pipe and writes each answer when the
@@ -108,6 +110,25 @@ if [ "$ACTION" = update ]; then
   echo "@@ step 5"
   echo "The kit is updated. Run Check before the next Apply."
   finish 0
+fi
+
+if [ "$ACTION" = probe ]; then
+  # A first look at a kit the app does not list yet (camera_dir = a folder of the probe's own, prefix = the kit's id,
+  # repo = its repository). Fetches the launchers and scripts only, as text, and reads them (kit_probe.py). Nothing
+  # of the kit is run and nothing is sent to a camera.
+  HERE="$(cd "$(dirname "$0")" && pwd)"
+  case "$PREFIX" in ""|*[!a-z0-9]*) echo "runner.sh: \"$PREFIX\" is not a kit's name."; finish 2 ;; esac
+  rm -rf "${CAMDIR:?}"
+  mkdir -p "$CAMDIR/kit" && cd "$CAMDIR/kit" || finish 1
+  echo "Looking at $REPO (launchers and scripts only) ..."
+  GIT_TERMINAL_PROMPT=0 git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 clone -q --depth 1 --filter=blob:none \
+    --no-checkout "https://github.com/$REPO.git" . || { echo "The download failed."; finish 1; }
+  git sparse-checkout set --no-cone '/macos/*.command' '/macos/requirements.txt' '/macos/run.sh' \
+    '/windows/tools/camera_tests/CT6_memory_read_check/*_run.py' \
+    '/windows/tools/camera_tests/CT6_memory_read_check/*_apply.py' || finish 1
+  GIT_TERMINAL_PROMPT=0 git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 checkout -q || { echo "The download failed."; finish 1; }
+  /usr/bin/python3 -I -B "$HERE/kit_probe.py" --kit "$CAMDIR/kit" --id "$PREFIX" --out "$CAMDIR/probe.json"
+  finish $?
 fi
 
 if [ ! -x "$PY" ]; then

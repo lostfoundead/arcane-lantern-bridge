@@ -10,11 +10,15 @@
 		</data>
 		<key>Resources/kit_check.py</key>
 		<data>
-		/J2wBK/9hR4HBXCTS14k8yRloKI=
+		s6qqVfcynqqULzHLXWi40KRFTD4=
 		</data>
 		<key>Resources/kit_modes.py</key>
 		<data>
-		SYQTLge/efmkrw9KnmrJcm5KGd4=
+		9ltRgv4UL1AVpZfi+2WB7Z9iwjU=
+		</data>
+		<key>Resources/kit_probe.py</key>
+		<data>
+		UUyA8Knhv2ixJcZv55s6DIQUeqc=
 		</data>
 		<key>Resources/reconnect_test.py</key>
 		<data>
@@ -22,7 +26,7 @@
 		</data>
 		<key>Resources/runner.sh</key>
 		<data>
-		+11XImgLQY+cGCyCYJYfFMsmk2A=
+		xshOV6ztFgGadux9ll9FPBCcdgQ=
 		</data>
 	</dict>
 	<key>files2</key>
@@ -38,14 +42,21 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			vtGc85MOWJTmZfrQi/aUS2ICFBLnUxtuIWE7uXefdx4=
+			/7Q/26hZ6i+DiXEl5q6S7xFc97rOuq7eMfbMeO+C7js=
 			</data>
 		</dict>
 		<key>Resources/kit_modes.py</key>
 		<dict>
 			<key>hash2</key>
 			<data>
-			Zfn1+ISlGE6k3aAPZuj0hd1Q9lZDIH2SiYH9L4UiUkY=
+			pQIfr6zg+YXaROIX3JfFs8hEiQ5X3Sg5IodKRGF4pfo=
+			</data>
+		</dict>
+		<key>Resources/kit_probe.py</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			GHj8qEWRT1QgianguKATd5Dd5C1FAF7cpxsVgPPW9LY=
 			</data>
 		</dict>
 		<key>Resources/reconnect_test.py</key>
@@ -59,7 +70,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			Dg5SzKHq126fN6fFTYijbA9ga6dvslMbftflL9nt+B0=
+			/d5t2Fug47rjBXUUG44hUYCjjedd7QK3TdAnD5buhgc=
 			</data>
 		</dict>
 	</dict>

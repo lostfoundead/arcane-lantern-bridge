@@ -26,6 +26,7 @@ You pick your camera, follow four steps, and the app runs the kit for you: it ch
 - **Plain-words results.** A done card says when you can unplug. A NOT READY result says why (for example "half-applied from an earlier Apply") and what to do.
 - **Says why a run stopped.** If the kit stops partway, a card gives the reason in plain words (a PAL mode on an NTSC camera, a camera that would not switch to service mode, a Mac still using the memory card), what is left in the camera, and the way back.
 - **Kit updates, tested first.** The app checks GitHub for a newer kit and only switches to it if it passes a set of no-camera tests (see [Kit updates](#kit-updates)).
+- **Check for updates.** One line at the foot of the camera list. The app looks on GitHub each time it opens, and again when you click the line: a newer kit for each camera on your Mac, a newer version of the app itself, and new camera kits from the kits' author. Each has its own button on the card, and nothing changes until you click one (see [Updates](#updates)).
 
 | Confirm and apply | Done | Kit update available |
 | --- | --- | --- |
@@ -34,6 +35,10 @@ You pick your camera, follow four steps, and the app runs the kit for you: it ch
 | The kit's modes | A run that stopped | A report for the kit's author |
 | --- | --- | --- |
 | ![The mode list](docs/modes.png) | ![The stopped card](docs/stopped.png) | ![The report card](docs/report.png) |
+
+| Check for updates |
+| --- |
+| ![The updates card](docs/updates.png) |
 
 ## Cameras
 
@@ -88,6 +93,7 @@ Anything that talks to the camera asks for your Mac password, because macOS only
 - `Sources/main.swift` is the whole app (SwiftUI, one file).
 - `runner.sh` runs one action of a kit (download, check, apply, put back, update) and writes everything to a log the app shows under **Show log**.
 - `kit_check.py` decides whether a newer kit is one the app can drive.
+- `kit_probe.py` takes a first, read-only look at a camera kit the app does not list yet (see [Updates](#updates)).
 - `kit_modes.py` reads the kit's modes for step 3 (see [Modes](#modes)).
 - `reconnect_test.py` is a read-only test of whether the camera reconnects by itself between sessions.
 - Kits and results live in `~/Library/Application Support/ArcaneLanternBridge/cameras/<camera>/kit`.
@@ -102,11 +108,21 @@ The app answers two of the kit's questions for you: the firmware version you typ
 
 If anything fails, the current kit stays and the app says why. After an update, Apply locks again until a fresh Check says READY.
 
+### Updates
+
+**Check for updates** looks at three things on GitHub. It sends nothing but the names of the repositories it asks about.
+
+- **Kits for the cameras on your Mac.** The same check as the line under each camera's name. The card says what a newer kit adds (its new launchers), and its button runs the tested kit update described above.
+- **The app itself.** From version 0.4.0 on, the app can replace itself with a newer release of this project: it downloads the release's zip, checks that it is this app, the version the release named, and that its signature seals every file in it, then quits, puts the new version where the old one was and opens it. The previous version is kept in the app's own folder until the next update. The app is not signed with an Apple developer certificate, so this check cannot prove who built the download: the update is as trustworthy as this project's GitHub releases. If you would rather update by hand, the download link at the top always has the newest version.
+- **New camera kits.** The app reads the kit author's list of repositories. For a kit it does not list, it fetches the launchers and scripts as text into a folder of its own and reads them (`kit_probe.py`): which scripts the kit has, which firmware it is for, and whether it passes the checks a kit update has to pass. Nothing of the kit is run. A kit that passes gets an **Add** button; one that does not is listed with the reason. A camera added this way says so at the top of its page, because nobody but the app's no-camera checks has looked at its kit.
+
+What this cannot do: when the kits' author changes how kits are built in a way the app cannot read, someone has to write a new version of the app. The button then brings that version to everyone.
+
 ### Modes
 
 Every kit ships one Mac launcher per mode in its `macos` folder. After a download or an update the app reads them (`kit_modes.py`, about a quarter of a minute, no camera):
 
-- Only launchers of the plain kind are offered: one line that hands a command to the kit's own apply script. Newer kits put that line between a few lines that print the kit's version; those are read too. A launcher with its own logic is left out.
+- Only launchers of the plain kind are offered: one line that hands a command to the kit's own apply script. Kits may put a few lines around it that set the kit's version, name the Terminal window, print plain text or pass the exit status on; those are read too, in whatever order (the A7R V, A9 III, ZV-E10 II and newer FX2 kits each do it a little differently). A launcher with its own logic is left out.
 - Each mode's own practice run (`--dry-run`) has to pass before the mode is listed.
 - A kit's test launchers that pass `--movie-check` (the A6700, A7R V, A9 III and ZV-E10 II kits have them) are not offered yet: the app runs the closing movie-mode check itself, and those launchers refuse the option the app uses for that. The app says how many modes it holds back.
 - A launcher whose comments say "UNTESTED ON" its camera is listed as not run yet. When the kit's main launcher says so, the camera's page says the kit is not tested on that camera.

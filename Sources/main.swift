@@ -18,6 +18,9 @@ struct Camera: Identifiable, Hashable {
     /// The kit at `commit` says in its own launchers that its author has not tried it on this camera. Used until the
     /// kit is on this Mac and read; from then on the kit in use says it itself (KitModes.untested).
     var untested = false
+    /// Not one of the cameras the app was built with: added from the kit author's list on GitHub after a read-only
+    /// look at its kit (Model.add). Nobody has looked at such a kit but the app's own no-camera checks.
+    var auto = false
     var repo: String { "ArcaneLantern/\(id)-open-gate-test" }
     /// The kit's own page: what works, what to avoid, what is still untested.
     var page: URL { URL(string: "https://github.com/\(repo)#readme")! }
@@ -297,6 +300,61 @@ struct KitUpdate: Equatable {
     var ended = false
 }
 
+/// A camera kit on the kit author's GitHub that the app does not list, as a read-only first look found it (runner.sh
+/// probe, kit_probe.py). Kept in candidates.json and looked at again only when its repository changes.
+struct Candidate: Codable, Identifiable, Hashable {
+    var id: String
+    /// The kit passed the same checks a kit update has to pass, and its main launcher can be read.
+    var ok: Bool
+    /// For a kit that is not ready: why, in plain words (shown after "Not ready for the app:").
+    var why: String?
+    var name: String
+    var prefix: String?
+    var firmware: String?
+    var commit: String?
+    var untested: Bool
+    /// The repository's last push when it was looked at.
+    var pushed: String? = nil
+
+    /// The camera this kit would add: only when it is ready and every value is of the plain kind the app passes on.
+    var camera: Camera? {
+        guard ok, let prefix, let firmware, let commit else { return nil }
+        return Model.plainCamera(id: id, name: name, prefix: prefix, firmware: firmware, commit: commit, untested: untested)
+    }
+}
+
+/// A camera added from the kit author's list, as kept in added-cameras.json.
+struct AddedCamera: Codable {
+    var id: String
+    var name: String
+    var prefix: String
+    var firmware: String
+    var commit: String
+    var untested: Bool
+}
+
+/// A version of this app on GitHub that is newer than the one running.
+struct AppRelease: Equatable {
+    var version: String
+    var zip: URL
+    var size: Int
+}
+
+/// What the last look on GitHub found, besides newer kits for the cameras on this Mac (those are in Model.kits).
+struct Updates: Equatable {
+    var checking = false
+    var checkedAt: Date?
+    var unreachable = false
+    var app: AppRelease?
+    var candidates: [Candidate] = []
+    /// What each newer kit adds, by camera id: "Adds 1 mode: burst80".
+    var adds: [String: String] = [:]
+    /// The app is downloading its own new version.
+    var appBusy = false
+    /// Why the app's own update stopped, when it did.
+    var appFailure: String?
+}
+
 /// The one dialog before a run that talks to the camera: the confirmation (Apply, Put back, Reconnect test) and, only when
 /// sudo doesn't remember it, the Mac password.
 struct RunDialog: Equatable {
@@ -359,7 +417,19 @@ final class Model: ObservableObject {
     /// A question from the kit that the app has no answer for: shown to the user as the kit wrote it.
     @Published var question: String?
     let answerBox = AnswerBox()
-    static let scanner = 4                       // the version of kit_modes.py's output this app reads
+    /// Cameras added from the kit author's list (added-cameras.json), after the built-in ones in the list.
+    @Published var added: [Camera] = []
+    var allCameras: [Camera] { cameras + added }
+    /// What "Check for updates" found, and whether its card is open.
+    @Published var updates = Updates()
+    @Published var updatesCard = false
+    private var pendingKitUpdate: String?        // a kit update asked for from the card, waiting for that kit's modes to be read
+    nonisolated static let appRepo = "lostfoundead/arcane-lantern-bridge"
+    nonisolated static let appZip = "Arcane-Lantern-Bridge-macOS.zip"
+    nonisolated static let kitOwner = "ArcaneLantern"
+    nonisolated static let kitSuffix = "-open-gate-test"
+    nonisolated static var appVersion: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0" }
+    static let scanner = 5                       // the version of kit_modes.py's output this app reads
     /// What the kit in use says about itself, by camera id: untested on this camera or not. Empty until it is read.
     @Published var kitUntested: [String: Bool] = [:]
     private var kitQuestions: [String: [String]] = [:]
@@ -386,6 +456,7 @@ final class Model: ObservableObject {
     private var answers: URL?
     private var sawExit = false
     private var demo = false
+    private var showcase = false     // a layout demo (ZVE1_DEMO): nothing it shows is saved
     private var usbTimer: Timer?
     private var appMovie = false     // the running apply left its closing movie-mode session to the app
     private var serviceSeen = 0      // polls in a row that saw the camera in service mode while nothing ran
@@ -403,7 +474,9 @@ final class Model: ObservableObject {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         // The self-test (ALB_SELFTEST, at the end of this file) works in a folder of its own, never in the real one.
         let testReport = ProcessInfo.processInfo.environment["ALB_SELFTEST"]
-        selfTesting = testReport != nil
+        // ALB_LOOK_TEST=<report file>: the real look on GitHub (checkForUpdates), also in a folder of its own.
+        let lookReport = testReport == nil ? ProcessInfo.processInfo.environment["ALB_LOOK_TEST"] : nil
+        selfTesting = testReport != nil || lookReport != nil
         support = selfTesting ? FileManager.default.temporaryDirectory.appendingPathComponent("alb-selftest-\(UUID().uuidString)", isDirectory: true)
                               : base.appendingPathComponent("ArcaneLanternBridge", isDirectory: true)
         // Earlier versions kept everything in "CameraControl", and before that "ZVE1Control": carry that folder over once.
@@ -419,6 +492,7 @@ final class Model: ObservableObject {
         // A pipe left by a run that never finished (the app was quit meanwhile) is of no use to anyone.
         for old in (try? FileManager.default.contentsOfDirectory(at: support, includingPropertiesForKeys: nil)) ?? []
         where old.lastPathComponent.hasPrefix("answers-") { try? FileManager.default.removeItem(at: old) }
+        loadAdded()
         refreshInstalled()
         usb = USBState.read()
         usbTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
@@ -432,6 +506,9 @@ final class Model: ObservableObject {
         // Only for looking at the layout (ZVE1_DEMO=idle, run or new): sample text, nothing is run.
         if let mode = ProcessInfo.processInfo.environment["ZVE1_DEMO"] {
             demo = true
+            showcase = true
+            added = []
+            updates = Updates()
             installed = mode == "new" ? [] : ["zve1"]
             usb = mode == "new" ? .none : .drive
             if mode != "new" { typedFirmware["zve1"] = "2.02" }
@@ -528,6 +605,34 @@ final class Model: ObservableObject {
                     kitUntested[cam.id] = true
                 }
             }
+            if ["updates", "updatesadd", "updatesmany", "updatesnone"].contains(mode) {
+                // The updates card. updates: a newer kit, a newer app and one new kit that is not ready. updatesadd: the
+                // new kit can be added. updatesmany: several kits that are not ready. updatesnone: nothing new.
+                updatesCard = true
+                updates.checkedAt = Date()
+                let kit = { (id: String, name: String, ok: Bool, why: String?) in
+                    Candidate(id: id, ok: ok, why: why, name: name, prefix: ok ? id : nil, firmware: ok ? "3.20" : nil,
+                              commit: ok ? String(repeating: "d", count: 40) : nil, untested: true)
+                }
+                if mode != "updatesnone" {
+                    kits["zve1"]?.latest = String(repeating: "b", count: 40); kits["zve1"]?.latestDate = day(30)
+                    updates.adds["zve1"] = "Adds 1 mode: burst80"
+                    updates.app = AppRelease(version: "0.5.0", zip: URL(fileURLWithPath: "/"), size: 0)
+                    updates.candidates = [kit("a7s", "A7S", mode == "updatesadd", mode == "updatesadd" ? nil : "this kit has no Mac files yet.")]
+                }
+                if mode == "updatesmany" {
+                    updates.candidates = [("a1", "A1"), ("a1ii", "A1 II"), ("a7iii", "A7 III"), ("a7iv", "A7 IV"), ("a7c", "A7C"), ("a7cii", "A7C II"), ("a7s", "A7S")]
+                        .map { kit($0.0, $0.1, false, "this kit is built differently from the kits the app runs.") }
+                }
+            }
+            if mode == "autocam" {
+                // A camera added from the kit author's list, before its kit is downloaded.
+                if let cam = Self.plainCamera(id: "a7s", name: "A7S", prefix: "a7s", firmware: "3.20", commit: String(repeating: "d", count: 40), untested: true) {
+                    added = [cam]
+                    camera = cam
+                    usb = .none
+                }
+            }
             if mode == "scanning" { modes["zve1"] = []; scanning = "zve1" }
             if mode == "question" {
                 running = .apply; status = "Apply: running"
@@ -597,7 +702,14 @@ final class Model: ObservableObject {
             }
         }
         if let testReport { demo = true; DispatchQueue.main.async { self.selfTest(report: testReport) }; return }
-        if !demo { refreshKit(camera); loadModes(camera) }
+        if let lookReport { demo = true; DispatchQueue.main.async { self.lookTest(report: lookReport) }; return }
+        // ALB_UPDATE_TEST=<report file>: the app's own update for real, from looking on GitHub to the swap, without
+        // opening the new version afterwards. For trying the update on a copy of the app; see CONTRIBUTING.
+        if !demo, let testFile = ProcessInfo.processInfo.environment["ALB_UPDATE_TEST"] {
+            DispatchQueue.main.async { self.updateTest(report: testFile) }
+            return
+        }
+        if !demo { refreshKit(camera); loadModes(camera); checkForUpdates() }
     }
 
     // MARK: Modes
@@ -693,6 +805,14 @@ final class Model: ObservableObject {
         return "Not tested on \(Self.article(camera.name)) \(camera.name) yet, says the kit's author."
     }
 
+    /// What the amber box at the top of the camera's page says, one line each.
+    var pageNotes: [String] {
+        var notes: [String] = []
+        if camera.auto { notes.append("Added from the kit author's list. Only the app's no-camera checks have looked at this kit.") }
+        if let line = notTested { notes.append(line) }
+        return notes
+    }
+
     /// "an" before a name whose first letter is said with a vowel sound (A7R V, FX3), "a" otherwise (ZV-E10 II).
     static func article(_ name: String) -> String {
         guard let first = name.uppercased().first else { return "a" }
@@ -776,6 +896,10 @@ final class Model: ObservableObject {
                 guard let self else { return }
                 self.scanning = nil
                 self.loadModes(c)                // a second failure is not retried (scanTried)
+                if self.pendingKitUpdate == c.id {
+                    self.pendingKitUpdate = nil
+                    if self.camera.id == c.id { self.startUpdate() }
+                }
             }
         }
         do { try p.run() } catch { scanning = nil }
@@ -874,6 +998,449 @@ final class Model: ObservableObject {
         modeMenu = false
         update = KitUpdate(from: k.installedDate, to: k.latestDate)
         start(.update, password: nil)
+    }
+
+    // MARK: Updates
+
+    /// Cameras whose kit is on this Mac and has a newer version on GitHub.
+    var kitUpdates: [Camera] { allCameras.filter { installed.contains($0.id) && (kits[$0.id]?.newer ?? false) } }
+    /// New camera kits the app could add, and those it could not.
+    var readyCandidates: [Candidate] { updates.candidates.filter { $0.camera != nil } }
+    var waitingCandidates: [Candidate] { updates.candidates.filter { $0.camera == nil } }
+    var updateCount: Int { kitUpdates.count + (updates.app == nil ? 0 : 1) + readyCandidates.count }
+
+    /// The line under "Check for updates" in the camera list.
+    var updatesNote: (text: String, good: Bool)? {
+        if updates.checking { return ("Checking…", false) }
+        let n = updateCount
+        if n > 0 { return (n == 1 ? "1 update ready" : "\(n) updates ready", true) }
+        if updates.unreachable { return ("Couldn't reach GitHub", false) }
+        return updates.checkedAt == nil ? nil : ("Up to date", false)
+    }
+
+    /// The line under the card's title.
+    var updatesChecked: String {
+        if updates.checking { return "Looking on GitHub…" }
+        if updates.unreachable { return "Couldn't reach GitHub. Check the internet connection, then look again." }
+        guard let at = updates.checkedAt else { return "The app also checks each time it opens." }
+        let minutes = Int(Date().timeIntervalSince(at) / 60)
+        return "Checked \(minutes < 2 ? "just now" : "\(minutes) minutes ago"). The app also checks each time it opens."
+    }
+
+    func openUpdates() {
+        modeMenu = false
+        updatesCard = true
+        checkForUpdates(force: true)
+    }
+
+    /// Looks on GitHub for anything new: a newer kit for each camera whose kit is on this Mac, a newer version of this
+    /// app, and camera kits the app does not list. It only looks. A kit the app has not seen is fetched as text into a
+    /// folder of its own and read (runner.sh probe); nothing of it is run, and nothing changes until a button on the
+    /// card is clicked. Sends nothing but the names of the repositories it asks about.
+    func checkForUpdates(force: Bool = false, then done: (() -> Void)? = nil) {
+        guard !showcase, !updates.checking else { return }
+        if !force, let at = updates.checkedAt, Date().timeIntervalSince(at) < 600 { return }
+        updates.checking = true
+        let mine = allCameras.filter { installed.contains($0.id) }.map { (id: $0.id, repo: $0.repo, kit: dir($0).appendingPathComponent("kit").path) }
+        let known = Set(allCameras.map(\.id))
+        let cached = updates.candidates
+        let scratch = support.appendingPathComponent("probe", isDirectory: true)
+        let runner = Bundle.main.path(forResource: "runner", ofType: "sh")
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            var kitNews: [(id: String, sha: String?, date: Date?, remote: (sha: String, date: Date?)?, adds: String?)] = []
+            for c in mine {
+                let local = Self.tool("/usr/bin/git", ["-C", c.kit, "log", "-1", "--format=%H %cI"]).split(separator: " ")
+                let sha = local.first.map(String.init)
+                let date = local.count > 1 ? ISO8601DateFormatter().date(from: String(local[1])) : nil
+                let remote = Self.latestOnGitHub(c.repo)
+                var adds: String?
+                if let sha, let remote, remote.sha != sha {
+                    adds = Self.addsText(files: Self.github("repos/\(c.repo)/compare/\(sha)...\(remote.sha)"))
+                }
+                kitNews.append((c.id, sha, date, remote, adds))
+            }
+            let releaseJSON = Self.github("repos/\(Self.appRepo)/releases/latest")
+            let reposJSON = Self.github("orgs/\(Self.kitOwner)/repos?per_page=100")
+            var found: [Candidate] = []
+            // A first look needs git and python3 from Apple's developer tools. On a Mac without them, asking for git
+            // would bring up macOS's offer to install them out of nowhere, so new kits are left for later there.
+            let hasTools = Self.toolStatus("/usr/bin/xcode-select", ["-p"]) == 0
+            if let reposJSON, let runner, hasTools {
+                for kit in Self.kitIDs(inRepos: reposJSON) where !known.contains(kit.id) {
+                    if let seen = cached.first(where: { $0.id == kit.id && $0.pushed == kit.pushed }) { found.append(seen); continue }
+                    if var looked = Self.probe(kit.id, runner: runner, scratch: scratch) {
+                        looked.pushed = kit.pushed
+                        found.append(looked)
+                    }
+                }
+            } else {
+                found = cached.filter { !known.contains($0.id) }
+            }
+            found.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            let release = Self.release(in: releaseJSON)
+            let unreachable = releaseJSON == nil && reposJSON == nil
+            DispatchQueue.main.async {
+                Task { @MainActor in
+                    guard let self else { return }
+                    for news in kitNews {
+                        var k = self.kits[news.id] ?? KitInfo()
+                        k.installed = news.sha
+                        k.installedDate = news.date
+                        k.checking = false
+                        k.checkedAt = Date()
+                        k.unreachable = news.remote == nil
+                        if let remote = news.remote { k.latest = remote.sha; k.latestDate = remote.date }
+                        self.kits[news.id] = k
+                        self.updates.adds[news.id] = news.adds
+                    }
+                    self.updates.app = release.flatMap { Self.newer($0.version, than: Self.appVersion) ? $0 : nil }
+                    self.updates.candidates = found
+                    self.updates.unreachable = unreachable
+                    self.updates.checking = false
+                    self.updates.checkedAt = Date()
+                    self.saveCandidates()
+                    done?()
+                }
+            }
+        }
+    }
+
+    /// One read-only question to GitHub's API. Returns the answer's JSON, or nil when it did not answer with one.
+    nonisolated static func github(_ path: String) -> Any? {
+        guard let url = URL(string: "https://api.github.com/" + path) else { return nil }
+        var request = URLRequest(url: url, timeoutInterval: 10)
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("ArcaneLanternBridge", forHTTPHeaderField: "User-Agent")
+        var found: Any?
+        let done = DispatchSemaphore(value: 0)
+        URLSession.shared.dataTask(with: request) { data, response, _ in
+            defer { done.signal() }
+            guard (response as? HTTPURLResponse)?.statusCode == 200, let data else { return }
+            found = try? JSONSerialization.jsonObject(with: data)
+        }.resume()
+        _ = done.wait(timeout: .now() + 12)
+        return found
+    }
+
+    /// "0.4.0" is newer than "0.3.9": compared number by number.
+    nonisolated static func newer(_ a: String, than b: String) -> Bool {
+        let x = a.split(separator: ".").map { Int($0) ?? 0 }, y = b.split(separator: ".").map { Int($0) ?? 0 }
+        for i in 0..<max(x.count, y.count) {
+            let l = i < x.count ? x[i] : 0, r = i < y.count ? y[i] : 0
+            if l != r { return l > r }
+        }
+        return false
+    }
+
+    /// The newest release of this app, from GitHub's answer: its version ("v0.4.0" is 0.4.0) and its zip. nil unless
+    /// the zip is the one this project attaches, on this project's own release page.
+    nonisolated static func release(in json: Any?) -> AppRelease? {
+        guard let release = json as? [String: Any], let tag = release["tag_name"] as? String,
+              release["draft"] as? Bool != true, release["prerelease"] as? Bool != true else { return nil }
+        let version = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+        guard !version.isEmpty, version.count <= 12, version.allSatisfy({ $0.isASCII && ($0.isNumber || $0 == ".") }) else { return nil }
+        for asset in release["assets"] as? [[String: Any]] ?? [] where asset["name"] as? String == appZip {
+            guard let link = asset["browser_download_url"] as? String, let url = URL(string: link),
+                  link.hasPrefix("https://github.com/\(appRepo)/releases/download/") else { continue }
+            return AppRelease(version: version, zip: url, size: asset["size"] as? Int ?? 0)
+        }
+        return nil
+    }
+
+    /// The kit author's camera kits, from GitHub's list of their repositories: "a7s-open-gate-test" is the kit "a7s".
+    nonisolated static func kitIDs(inRepos json: Any?) -> [(id: String, pushed: String)] {
+        var kits: [(id: String, pushed: String)] = []
+        for repo in json as? [[String: Any]] ?? [] {
+            guard let name = repo["name"] as? String, name.hasSuffix(kitSuffix), repo["archived"] as? Bool != true else { continue }
+            let id = String(name.dropLast(kitSuffix.count))
+            guard id.count >= 2, id.count <= 12, id.allSatisfy({ $0.isASCII && ($0.isLowercase || $0.isNumber) }) else { continue }
+            kits.append((id, repo["pushed_at"] as? String ?? ""))
+        }
+        return kits
+    }
+
+    /// What a newer kit adds, from GitHub's comparison of the two versions: the Mac launchers that are new in it.
+    nonisolated static func addsText(files json: Any?) -> String? {
+        var names: [String] = []
+        for file in (json as? [String: Any])?["files"] as? [[String: Any]] ?? [] {
+            guard file["status"] as? String == "added", let path = file["filename"] as? String,
+                  path.hasPrefix("macos/"), path.hasSuffix(".command") else { continue }
+            let words = path.dropFirst(6).dropLast(8).split(separator: "_").map(String.init)
+            if words.contains("putback") { continue }
+            let kept = words.filter { !["open", "gate", "apply"].contains($0) }
+            guard !kept.isEmpty, kept.allSatisfy({ $0.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) } }) else { continue }
+            names.append(kept.joined(separator: " "))
+        }
+        guard !names.isEmpty else { return nil }
+        let shown = names.prefix(3)
+        let list = names.count > 3 ? shown.joined(separator: ", ") + " and \(names.count - 3) more"
+                 : (shown.count > 1 ? shown.dropLast().joined(separator: ", ") + " and " + shown[shown.count - 1] : shown[0])
+        return "Adds \(names.count) mode\(names.count == 1 ? "" : "s"): \(list)"
+    }
+
+    /// A read-only first look at a kit the app does not list (runner.sh probe): its launchers and scripts are fetched
+    /// as text into a folder of the probe's own and read. nil when the look could not be taken (no connection).
+    nonisolated static func probe(_ id: String, runner: String, scratch: URL) -> Candidate? {
+        let folder = scratch.appendingPathComponent(id, isDirectory: true)
+        try? FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        _ = tool("/bin/bash", [runner, "probe", folder.path, scratch.appendingPathComponent("\(id).log").path, "-", "-", id,
+                               "\(kitOwner)/\(id)\(kitSuffix)", "-"])
+        defer { try? FileManager.default.removeItem(at: folder) }
+        guard let data = try? Data(contentsOf: folder.appendingPathComponent("probe.json")),
+              let looked = try? JSONDecoder().decode(Candidate.self, from: data), looked.id == id else { return nil }
+        return looked
+    }
+
+    /// A camera made of values that came from outside the app (a kit's own files, or a saved list): only when each is
+    /// of the plain kind the app passes on to the runner. Lower-case letters and digits for the id and the script
+    /// prefix, digits and dots for the firmware, a full commit id, and a short plain name.
+    nonisolated static func plainCamera(id: String, name: String, prefix: String, firmware: String, commit: String, untested: Bool) -> Camera? {
+        func word(_ s: String) -> Bool { !s.isEmpty && s.count <= 12 && s.allSatisfy { $0.isASCII && ($0.isLowercase || $0.isNumber) } }
+        let numbers = firmware.split(separator: ".", omittingEmptySubsequences: false)
+        guard word(id), id.count >= 2, word(prefix),
+              firmware.count <= 8, numbers.count >= 2, numbers.allSatisfy({ !$0.isEmpty && $0.allSatisfy { $0.isASCII && $0.isNumber } }),
+              commit.count == 40, commit.allSatisfy({ $0.isASCII && $0.isHexDigit }),
+              !name.isEmpty, name.count <= 24, name.first != " ", name.first != "-", name.first != ".",
+              name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == " " || $0 == "-" || $0 == ".") })
+        else { return nil }
+        return Camera(id: id, name: name, prefix: prefix, firmware: firmware, commit: commit, untested: untested, auto: true)
+    }
+
+    private var addedURL: URL { support.appendingPathComponent("added-cameras.json") }
+    private var candidatesURL: URL { support.appendingPathComponent("candidates.json") }
+
+    /// Reads the cameras added earlier, and what the last look found. A camera the app now has built in is dropped.
+    private func loadAdded() {
+        let builtIn = Set(cameras.map(\.id))
+        if let data = try? Data(contentsOf: addedURL), let list = try? JSONDecoder().decode([AddedCamera].self, from: data) {
+            var seen = builtIn
+            added = list.compactMap { a in
+                guard !seen.contains(a.id), let c = Self.plainCamera(id: a.id, name: a.name, prefix: a.prefix, firmware: a.firmware,
+                                                                     commit: a.commit, untested: a.untested) else { return nil }
+                seen.insert(a.id)
+                return c
+            }
+        }
+        if let data = try? Data(contentsOf: candidatesURL), let list = try? JSONDecoder().decode([Candidate].self, from: data) {
+            let known = Set(allCameras.map(\.id))
+            updates.candidates = list.filter { !known.contains($0.id) }
+        }
+    }
+
+    private func saveAdded() {
+        guard !showcase else { return }
+        let list = added.map { AddedCamera(id: $0.id, name: $0.name, prefix: $0.prefix, firmware: $0.firmware, commit: $0.commit, untested: $0.untested) }
+        if let data = try? JSONEncoder().encode(list) { try? data.write(to: addedURL, options: .atomic) }
+    }
+
+    private func saveCandidates() {
+        guard !showcase else { return }
+        if let data = try? JSONEncoder().encode(updates.candidates) { try? data.write(to: candidatesURL, options: .atomic) }
+    }
+
+    /// Adds a camera from the kit author's list: it joins the camera list at the kit version that was looked at.
+    /// Nothing is downloaded until "Download kit" is clicked on its page.
+    func add(_ candidate: Candidate) {
+        guard running == nil, scanning == nil, let cam = candidate.camera, !allCameras.contains(where: { $0.id == cam.id }) else { return }
+        added.append(cam)
+        updates.candidates.removeAll { $0.id == cam.id }
+        saveAdded()
+        saveCandidates()
+        updatesCard = false
+        select(cam)
+    }
+
+    /// "Update <camera> kit" on the card: the same kit update as the button on that camera's page.
+    func updateKit(_ c: Camera) {
+        guard !demo, running == nil, scanning == nil, dialog == nil else { return }
+        updatesCard = false
+        if c != camera { select(c) }
+        // Selecting a camera may first read its kit's modes again; the update starts when that is done (scanModes).
+        if scanning != nil { pendingKitUpdate = c.id } else { startUpdate() }
+    }
+
+    // MARK: The app's own update
+
+    /// Why the app cannot put a new version in its own place, in plain words; nil when it can.
+    nonisolated static func cannotReplace(_ app: URL) -> String? {
+        if app.path.contains("/AppTranslocation/") {
+            return "Move Arcane Lantern Bridge into your Applications folder, open it from there, then update."
+        }
+        let fm = FileManager.default
+        if app.pathExtension != "app" || !fm.isWritableFile(atPath: app.path) || !fm.isWritableFile(atPath: app.deletingLastPathComponent().path) {
+            return "The app can't replace itself where it is now. Download the new version from GitHub instead."
+        }
+        return nil
+    }
+
+    /// Runs a small tool and returns its exit status (-1 when it could not be started).
+    nonisolated static func toolStatus(_ path: String, _ args: [String]) -> Int32 {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: path)
+        p.arguments = args
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        p.standardInput = FileHandle.nullDevice
+        do { try p.run() } catch { return -1 }
+        p.waitUntilExit()
+        return p.terminationStatus
+    }
+
+    /// Checks a downloaded copy of the app before it may take this one's place: it is this app (same identifier), the
+    /// version the release named, its program is there, and its signature seals every file in it. nil when all hold.
+    nonisolated static func verifyApp(_ app: URL, id: String, version: String) -> String? {
+        let wrong = "The download is not the app it should be. Nothing was changed."
+        guard let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist")),
+              info["CFBundleIdentifier"] as? String == id, info["CFBundleShortVersionString"] as? String == version,
+              let program = info["CFBundleExecutable"] as? String, !program.contains("/"),
+              FileManager.default.isExecutableFile(atPath: app.appendingPathComponent("Contents/MacOS/\(program)").path)
+        else { return wrong }
+        if toolStatus("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path]) != 0 {
+            return "The download's signature does not match its files. Nothing was changed."
+        }
+        return nil
+    }
+
+    /// Downloads a release's zip into `stage`, unpacks it and checks it (verifyApp). Returns the unpacked app, or why not.
+    nonisolated static func fetchApp(_ release: AppRelease, into stage: URL, id: String) -> (app: URL?, failure: String?) {
+        let fm = FileManager.default
+        try? fm.removeItem(at: stage)
+        guard (try? fm.createDirectory(at: stage, withIntermediateDirectories: true)) != nil else {
+            return (nil, "The app could not make a folder for the download.")
+        }
+        var request = URLRequest(url: release.zip, timeoutInterval: 60)
+        request.setValue("ArcaneLanternBridge", forHTTPHeaderField: "User-Agent")
+        var body: Data?
+        let done = DispatchSemaphore(value: 0)
+        URLSession.shared.dataTask(with: request) { data, response, _ in
+            if (response as? HTTPURLResponse)?.statusCode == 200 { body = data }
+            done.signal()
+        }.resume()
+        _ = done.wait(timeout: .now() + 120)
+        guard let body, !body.isEmpty, release.size == 0 || body.count == release.size else {
+            return (nil, "The download did not finish. Check the internet connection and try again.")
+        }
+        let zip = stage.appendingPathComponent("app.zip"), unpacked = stage.appendingPathComponent("new", isDirectory: true)
+        guard (try? body.write(to: zip)) != nil, toolStatus("/usr/bin/ditto", ["-x", "-k", zip.path, unpacked.path]) == 0 else {
+            return (nil, "The download could not be unpacked. Nothing was changed.")
+        }
+        let app = unpacked.appendingPathComponent("Arcane Lantern Bridge.app", isDirectory: true)
+        if let why = verifyApp(app, id: id, version: release.version) { return (nil, why) }
+        return (app, nil)
+    }
+
+    /// What swaps the apps once this one has quit: the old one is kept in the app's own folder (one previous version),
+    /// the new one is copied to where the old one was, and it is opened. If the copy fails the old one goes back.
+    nonisolated static let swapScript = """
+    #!/bin/bash
+    # Arcane Lantern Bridge: puts a downloaded version of the app where the running one is, once that one has quit.
+    #   swap.sh <pid of the running app> <the new app> <where the app is> <1 to open it afterwards> <log> <folder for the old one>
+    PID="$1"; NEW="$2"; APP="$3"; REOPEN="$4"; LOG="$5"; KEEP="$6"
+    exec >>"$LOG" 2>&1
+    n=0
+    while kill -0 "$PID" 2>/dev/null && [ $n -lt 150 ]; do n=$((n+1)); /bin/sleep 0.1; done
+    if kill -0 "$PID" 2>/dev/null; then echo "The app did not quit. Nothing was changed."; exit 1; fi
+    again() { [ "$REOPEN" = 1 ] && /usr/bin/open "$APP"; }
+    rm -rf "${KEEP:?}"; mkdir -p "$KEEP" || { echo "No folder for the old app. Nothing was changed."; again; exit 1; }
+    OLD="$KEEP/$(basename "$APP")"
+    mv "$APP" "$OLD" || { echo "The old app could not be moved. Nothing was changed."; again; exit 1; }
+    if ! /usr/bin/ditto "$NEW" "$APP"; then
+      rm -rf "${APP:?}"; mv "$OLD" "$APP"
+      echo "The new app could not be copied. The old one is back."; again; exit 1
+    fi
+    echo "Updated."
+    again
+    exit 0
+    """
+
+    /// Starts the swap, detached from this app so that it outlives it. True when it was started.
+    nonisolated static func startSwap(new: URL, app: URL, stage: URL, pid: Int32, reopen: Bool) -> Bool {
+        let script = stage.appendingPathComponent("swap.sh")
+        guard (try? swapScript.write(to: script, atomically: true, encoding: .utf8)) != nil else { return false }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/bash")
+        p.arguments = ["-c", "/usr/bin/nohup /bin/bash \"$0\" \"$@\" >/dev/null 2>&1 &", script.path, "\(pid)", new.path, app.path,
+                       reopen ? "1" : "0", stage.appendingPathComponent("swap.log").path, stage.appendingPathComponent("previous").path]
+        p.standardInput = FileHandle.nullDevice
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return false }
+        p.waitUntilExit()
+        return p.terminationStatus == 0
+    }
+
+    /// "Update the app": downloads the newer release, checks it, and lets it take this app's place. The app quits, a
+    /// small script swaps the two and opens the new one. Never while a run or a kit update is going on.
+    func updateApp(reopen: Bool = true, then report: ((String) -> Void)? = nil) {
+        guard !demo, running == nil, scanning == nil, !updates.appBusy, let release = updates.app else { return }
+        let app = Bundle.main.bundleURL
+        if let why = Self.cannotReplace(app) { updates.appFailure = why; report?(why); return }
+        guard let id = Bundle.main.bundleIdentifier else { return }
+        updates.appBusy = true
+        updates.appFailure = nil
+        let stage = support.appendingPathComponent("app-update", isDirectory: true)
+        let pid = ProcessInfo.processInfo.processIdentifier
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let fetched = Self.fetchApp(release, into: stage, id: id)
+            DispatchQueue.main.async {
+                Task { @MainActor in
+                    guard let self else { return }
+                    guard let new = fetched.app, self.running == nil else {
+                        self.updates.appBusy = false
+                        self.updates.appFailure = fetched.failure ?? "A run started meanwhile. Nothing was changed."
+                        report?(self.updates.appFailure ?? "")
+                        return
+                    }
+                    guard Self.startSwap(new: new, app: app, stage: stage, pid: pid, reopen: reopen) else {
+                        self.updates.appBusy = false
+                        self.updates.appFailure = "The app could not start its own update. Nothing was changed."
+                        report?(self.updates.appFailure ?? "")
+                        return
+                    }
+                    report?("swap started for \(release.version)")
+                    NSApp.terminate(nil)
+                }
+            }
+        }
+    }
+
+    /// ALB_LOOK_TEST: one real look on GitHub, written down. Nothing is added or updated.
+    func lookTest(report: String) {
+        checkForUpdates(force: true) {
+            var lines = ["reached GitHub: \(!self.updates.unreachable)",
+                         "newer app than \(Self.appVersion): \(self.updates.app.map { "\($0.version), \($0.size) bytes" } ?? "none")",
+                         "note under the button: \(self.updatesNote?.text ?? "none")"]
+            for c in self.updates.candidates {
+                lines.append("kit \(c.id) (\(c.name)): " + (c.camera.map { "READY, scripts \($0.prefix)_*, firmware \($0.firmware), kit \($0.commit.prefix(7)), untested \($0.untested)" }
+                                                              ?? "not ready: \(c.why ?? "no reason given")"))
+            }
+            try? lines.joined(separator: "\n").appending("\n").write(toFile: report, atomically: true, encoding: .utf8)
+            try? FileManager.default.removeItem(at: self.support)
+            NSApp.terminate(nil)
+        }
+    }
+
+    /// ALB_UPDATE_TEST: looks for a newer release, and if there is one runs the app's own update without opening the
+    /// new version. Writes what happened to `report`, one line each.
+    func updateTest(report: String) {
+        var lines = ["running: \(Self.appVersion) at \(Bundle.main.bundleURL.path)"]
+        func write() { try? lines.joined(separator: "\n").appending("\n").write(toFile: report, atomically: true, encoding: .utf8) }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let release = Self.release(in: Self.github("repos/\(Self.appRepo)/releases/latest"))
+            DispatchQueue.main.async {
+                Task { @MainActor in
+                    guard let release else { lines.append("no release found on GitHub"); write(); NSApp.terminate(nil); return }
+                    lines.append("newest release: \(release.version), \(release.size) bytes")
+                    guard Self.newer(release.version, than: Self.appVersion) else { lines.append("not newer: nothing to do"); write(); NSApp.terminate(nil); return }
+                    self.updates.app = release
+                    self.updateApp(reopen: false) { said in
+                        lines.append(said)
+                        write()
+                        if !said.hasPrefix("swap started") { NSApp.terminate(nil) }
+                    }
+                }
+            }
+        }
     }
 
     // MARK: Prompts
@@ -1231,7 +1798,7 @@ final class Model: ObservableObject {
 
     func refreshInstalled() {
         if demo { return }
-        installed = Set(cameras.filter {
+        installed = Set(allCameras.filter {
             FileManager.default.isExecutableFile(atPath: dir($0).appendingPathComponent("kit/macos/.venv/bin/python").path)
         }.map(\.id))
     }
@@ -2135,10 +2702,10 @@ extension Model {
             }
 
             // 12b. The cameras added on 30 Nov, and what the app says about a kit its author has not tried on the camera.
-            let added = ["a7rv": ("A7R V", "a7r5", "4.00"), "a9iii": ("A9 III", "a9m3", "4.00"), "zve10ii": ("ZV-E10 II", "zve10m2", "1.02")]
+            let since030 = ["a7rv": ("A7R V", "a7r5", "4.00"), "a9iii": ("A9 III", "a9m3", "4.00"), "zve10ii": ("ZV-E10 II", "zve10m2", "1.02")]
             check("new cameras: A7R V, A9 III and ZV-E10 II are listed after the earlier seven, each with its kit's own names",
                   cameras.count == 10 && cameras.suffix(3).map(\.id) == ["a7rv", "a9iii", "zve10ii"]
-                  && cameras.suffix(3).allSatisfy { c in added[c.id].map { $0.0 == c.name && $0.1 == c.prefix && $0.2 == c.firmware } ?? false },
+                  && cameras.suffix(3).allSatisfy { c in since030[c.id].map { $0.0 == c.name && $0.1 == c.prefix && $0.2 == c.firmware } ?? false },
                   cameras.map(\.id).joined(separator: " "))
             check("new cameras: every camera's kit version is a full commit id, and no two cameras share an id or a kit",
                   cameras.allSatisfy { $0.commit.count == 40 && $0.commit.allSatisfy(\.isHexDigit) }
@@ -2161,6 +2728,135 @@ extension Model {
             check("not tested: an older modes file without the word reads as not said",
                   ((try? JSONDecoder().decode(KitModes.self, from: Data(#"{"scanner":4,"commit":"x","questions":[],"modes":[]}"#.utf8)))?.untested ?? false) == false
                   && (try? JSONDecoder().decode(KitModes.self, from: Data(#"{"scanner":4,"commit":"x","questions":[],"untested":true,"modes":[]}"#.utf8)))?.untested == true)
+
+            // 12c. Updates: GitHub's answers, a first look at a kit, adding a camera, and the app's own update. No network.
+            check("updates: versions compare number by number",
+                  Self.newer("0.4.0", than: "0.3.9") && Self.newer("0.10.0", than: "0.9.9") && Self.newer("1.0", than: "0.9.9")
+                  && !Self.newer("0.4.0", than: "0.4.0") && !Self.newer("0.3.0", than: "0.4"))
+            let zipLink = "https://github.com/\(Self.appRepo)/releases/download/v9.9.9/\(Self.appZip)"
+            let releaseJSON: [String: Any] = ["tag_name": "v9.9.9", "assets": [["name": Self.appZip, "size": 5, "browser_download_url": zipLink]]]
+            check("updates: a release is read from GitHub's answer", Self.release(in: releaseJSON) == AppRelease(version: "9.9.9", zip: URL(string: zipLink)!, size: 5))
+            var elsewhere = releaseJSON
+            elsewhere["assets"] = [["name": Self.appZip, "size": 5, "browser_download_url": "https://example.com/\(Self.appZip)"]]
+            var draft = releaseJSON
+            draft["draft"] = true
+            check("updates: a zip from anywhere else, a draft or an odd version is not taken",
+                  Self.release(in: elsewhere) == nil && Self.release(in: draft) == nil && Self.release(in: ["tag_name": "v1;x", "assets": releaseJSON["assets"]!]) == nil
+                  && Self.release(in: nil) == nil)
+            let repos: [[String: Any]] = [["name": "a7s-open-gate-test", "pushed_at": "p1"], ["name": ".github", "pushed_at": "p"],
+                                          ["name": "zve1-open-gate-test", "pushed_at": "p2"], ["name": "Bad Name-open-gate-test"],
+                                          ["name": "old-open-gate-test", "archived": true]]
+            check("updates: the kit author's list gives each kit's name", Self.kitIDs(inRepos: repos).map(\.id) == ["a7s", "zve1"]
+                  && Self.kitIDs(inRepos: repos).first?.pushed == "p1")
+            let compared: [String: Any] = ["files": [["status": "added", "filename": "macos/burst80_apply.command"],
+                                                     ["status": "added", "filename": "macos/burst80_putback.command"],
+                                                     ["status": "modified", "filename": "macos/open_gate_apply.command"],
+                                                     ["status": "added", "filename": "README.md"]]]
+            check("updates: what a newer kit adds is its new launchers", Self.addsText(files: compared) == "Adds 1 mode: burst80"
+                  && Self.addsText(files: ["files": [[String: Any]]()]) == nil && Self.addsText(files: nil) == nil, Self.addsText(files: compared) ?? "nil")
+            let sha = String(repeating: "d", count: 40)
+            check("updates: only plain values make a camera",
+                  Self.plainCamera(id: "a7s", name: "A7S", prefix: "a7s", firmware: "3.20", commit: sha, untested: true)?.auto == true
+                  && Self.plainCamera(id: "a7s;x", name: "A7S", prefix: "a7s", firmware: "3.20", commit: sha, untested: true) == nil
+                  && Self.plainCamera(id: "a7s", name: "A7S", prefix: "../x", firmware: "3.20", commit: sha, untested: true) == nil
+                  && Self.plainCamera(id: "a7s", name: "A7S", prefix: "a7s", firmware: "3.20 x", commit: sha, untested: true) == nil
+                  && Self.plainCamera(id: "a7s", name: "A7S", prefix: "a7s", firmware: "3.20", commit: "main", untested: true) == nil
+                  && Self.plainCamera(id: "a7s", name: "A7S\nx", prefix: "a7s", firmware: "3.20", commit: sha, untested: true) == nil)
+
+            // A small kit written here, looked at by the real kit_probe.py.
+            let newKit = support.appendingPathComponent("probe-test/kit", isDirectory: true)
+            let newTools = newKit.appendingPathComponent("windows/tools/camera_tests/CT6_memory_read_check")
+            try? fm.createDirectory(at: newKit.appendingPathComponent("macos"), withIntermediateDirectories: true)
+            try? fm.createDirectory(at: newTools, withIntermediateDirectories: true)
+            try? "pyusb\n".write(to: newKit.appendingPathComponent("macos/requirements.txt"), atomically: true, encoding: .utf8)
+            try? "#!/bin/bash\n# A7S (firmware 3.20): THE OPEN GATE, a stand-in.\n# UNTESTED ON AN A7S. Writes nothing.\nVERSION=\"0.1\"\ncd \"$(dirname \"$0\")\" || exit 1\n\"$PWD/run.sh\" apply apply \"$@\"\nrc=$?\nexit $rc\n"
+                .write(to: newKit.appendingPathComponent("macos/open_gate_apply.command"), atomically: true, encoding: .utf8)
+            try? "FIRMWARE = \"3.20\"\nWORDS = (\"--firmware-shown\", \"--go\", \"--selftest\", \"check\")\n"
+                .write(to: newTools.appendingPathComponent("a7s_run.py"), atomically: true, encoding: .utf8)
+            try? "WORDS = (\"--dry-run\", \"apply\", \"putback\")\ninput(\"\(firmwareQ)\")\ninput(\"\(yesQ)\")\n"
+                .write(to: newTools.appendingPathComponent("a7s_apply.py"), atomically: true, encoding: .utf8)
+            _ = Self.tool("/usr/bin/git", ["-C", newKit.path, "init", "-q"])
+            _ = Self.tool("/usr/bin/git", ["-C", newKit.path, "add", "-A"])
+            _ = Self.tool("/usr/bin/git", ["-C", newKit.path, "-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-q", "-m", "a stand-in kit"])
+            func look() -> Candidate? {
+                guard let script = Bundle.main.path(forResource: "kit_probe", ofType: "py") else { return nil }
+                let text = Self.tool("/usr/bin/python3", ["-I", "-B", script, "--kit", newKit.path, "--id", "a7s"])
+                return try? JSONDecoder().decode(Candidate.self, from: Data(text.utf8))
+            }
+            let looked = look()
+            check("new kit: a first look reads its name, scripts, firmware and the author's untested mark from the kit itself",
+                  looked?.ok == true && looked?.name == "A7S" && looked?.prefix == "a7s" && looked?.firmware == "3.20" && looked?.untested == true
+                  && looked?.commit?.count == 40 && looked?.camera?.auto == true, looked.map { "\($0)" } ?? "no answer")
+            try? "WORDS = (\"--dry-run\", \"apply\", \"putback\")\ninput(\"\(firmwareQ)\")\ninput(\"\(yesQ)\")\ninput(\"\(firmwareQ)\")\ninput(\"\(yesQ)\")\n"
+                .write(to: newTools.appendingPathComponent("a7s_apply.py"), atomically: true, encoding: .utf8)
+            let twice = look()
+            check("new kit: one that asks its two questions twice is not ready", twice?.ok == false && twice?.camera == nil
+                  && twice?.why == "this kit asks its questions in a way the app's safety check does not accept.", twice?.why ?? "no answer")
+            try? fm.removeItem(at: newKit.appendingPathComponent("macos"))
+            let noMac = look()
+            check("new kit: one without Mac files is not ready, and says why", noMac?.ok == false && noMac?.why == "this kit has no Mac files yet.", noMac?.why ?? "no answer")
+
+            if let ready = looked {
+                let shown = camera
+                updates.candidates = [ready, noMac].compactMap { $0 }
+                check("updates: a ready kit counts as an update, one that is not ready does not",
+                      readyCandidates.count == 1 && updateCount >= 1 && updatesNote?.good == true, "\(updateCount)")
+                add(ready)
+                check("add: the camera joins the list, is shown, and is kept for next time",
+                      allCameras.last?.id == "a7s" && camera.id == "a7s" && readyCandidates.isEmpty && fm.fileExists(atPath: addedURL.path))
+                check("add: its page says where it came from, and what the kit's author says",
+                      pageNotes == ["Added from the kit author's list. Only the app's no-camera checks have looked at this kit.",
+                                    "Not tested on an A7S yet, says the kit's author."], pageNotes.joined(separator: " / "))
+                added = []
+                loadAdded()
+                check("add: the camera is there again after the app is reopened", added.map(\.id) == ["a7s"] && added.first?.auto == true
+                      && added.first?.commit == ready.commit)
+                try? "[{\"id\":\"zve1\",\"name\":\"X\",\"prefix\":\"zv\",\"firmware\":\"2.02\",\"commit\":\"\(sha)\",\"untested\":false},{\"id\":\"b2\",\"name\":\"B2\",\"prefix\":\"../b\",\"firmware\":\"1.0\",\"commit\":\"\(sha)\",\"untested\":false}]"
+                    .write(to: addedURL, atomically: true, encoding: .utf8)
+                added = []
+                loadAdded()
+                check("add: a saved camera that is built in, or not made of plain values, is left out", added.isEmpty, added.map(\.id).joined(separator: " "))
+                try? fm.removeItem(at: addedURL)
+                updates.candidates = []
+                camera = shown
+            }
+
+            // The app's own update, without a download: where it may replace itself, what it accepts, and the swap.
+            check("app update: not from a place it cannot replace",
+                  Self.cannotReplace(URL(fileURLWithPath: "/private/var/folders/x/AppTranslocation/y/d/Arcane Lantern Bridge.app"))?.hasPrefix("Move Arcane Lantern Bridge") == true
+                  && Self.cannotReplace(URL(fileURLWithPath: "/System/Applications/Arcane Lantern Bridge.app")) != nil)
+            let copy = support.appendingPathComponent("verify-test/Arcane Lantern Bridge.app", isDirectory: true)
+            try? fm.createDirectory(at: copy.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if Self.toolStatus("/usr/bin/ditto", [Bundle.main.bundleURL.path, copy.path]) == 0, let own = Bundle.main.bundleIdentifier {
+                check("app update: a true copy of the app is accepted", Self.verifyApp(copy, id: own, version: Self.appVersion) == nil
+                      && Self.cannotReplace(copy) == nil, Self.verifyApp(copy, id: own, version: Self.appVersion) ?? "")
+                check("app update: another version or another app is refused", Self.verifyApp(copy, id: own, version: "9.9.9") != nil
+                      && Self.verifyApp(copy, id: "some.other.app", version: Self.appVersion) != nil)
+                if let handle = try? FileHandle(forWritingTo: copy.appendingPathComponent("Contents/Resources/runner.sh")) {
+                    handle.seekToEndOfFile(); handle.write(Data("# changed\n".utf8)); try? handle.close()
+                }
+                check("app update: a copy with one changed file is refused", Self.verifyApp(copy, id: own, version: Self.appVersion)?.contains("signature") == true)
+            } else {
+                check("app update: the app could be copied for the test", false)
+            }
+            let stage = support.appendingPathComponent("swap-test", isDirectory: true)
+            let oldApp = stage.appendingPathComponent("place/Test.app", isDirectory: true), newApp = stage.appendingPathComponent("new/Test.app", isDirectory: true)
+            try? fm.createDirectory(at: oldApp, withIntermediateDirectories: true)
+            try? fm.createDirectory(at: newApp, withIntermediateDirectories: true)
+            try? "old".write(to: oldApp.appendingPathComponent("v"), atomically: true, encoding: .utf8)
+            try? "new".write(to: newApp.appendingPathComponent("v"), atomically: true, encoding: .utf8)
+            let gone = Process()
+            gone.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+            try? gone.run()
+            gone.waitUntilExit()
+            let started = Self.startSwap(new: newApp, app: oldApp, stage: stage, pid: gone.processIdentifier, reopen: false)
+            let swapped = await wait(8) { (try? String(contentsOf: oldApp.appendingPathComponent("v"), encoding: .utf8)) == "new" }
+            check("app update: the swap puts the new app in place and keeps the old one", started && swapped
+                  && (try? String(contentsOf: stage.appendingPathComponent("previous/Test.app/v"), encoding: .utf8)) == "old",
+                  (try? String(contentsOf: stage.appendingPathComponent("swap.log"), encoding: .utf8)) ?? "no log")
+            let alive = Self.startSwap(new: newApp, app: oldApp, stage: stage, pid: ProcessInfo.processInfo.processIdentifier, reopen: false)
+            check("app update: the swap script starts and waits while the app is still running", alive
+                  && (try? String(contentsOf: oldApp.appendingPathComponent("v"), encoding: .utf8)) == "new")
 
             // 13. With ALB_MODES_FILE=<a modes.json written by kit_modes.py>: the app reads it, groups it and picks a mode.
             if let path = ProcessInfo.processInfo.environment["ALB_MODES_FILE"] {
@@ -2399,7 +3095,7 @@ struct ContentView: View {
 
     /// The window is only as tall as what it shows: everything above the log (measured), plus the log when it is open.
     var minHeight: CGFloat {
-        max(360, m.contentHeight + 60) + (m.showDetails ? 200 : 0)
+        max(360, m.contentHeight + 60, CGFloat(m.allCameras.count) * 32 + 150) + (m.showDetails ? 200 : 0)
     }
 
     /// Grows or shrinks the window to `height`, keeping its top edge where it is.
@@ -2435,6 +3131,7 @@ struct ContentView: View {
         }
         .overlay { if let p = m.prompt { promptOverlay(p) } }
         .overlay { if let r = m.report { reportOverlay(r) } }
+        .overlay { if m.updatesCard { updatesOverlay } }
         .overlay { if let d = m.dialog { dialogOverlay(d) } }
         .overlay { if let u = m.update { updateOverlay(u) } }
         .overlay { if let q = m.question { questionOverlay(q) } }
@@ -2810,7 +3507,7 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 2) {
             Text("Camera").font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.faint)
                 .padding(.horizontal, 10).padding(.bottom, 6)
-            ForEach(cameras) { c in
+            ForEach(m.allCameras) { c in
                 let on = c == m.camera
                 Button { m.select(c) } label: {
                     HStack {
@@ -2828,11 +3525,119 @@ struct ContentView: View {
                 .buttonStyle(.plain)
                 .disabled(m.running != nil || m.scanning != nil)
             }
-            Spacer()
+            Spacer(minLength: 8)
+            updatesLine
         }
-        .padding(.horizontal, 10).padding(.top, 46).padding(.bottom, 12)
+        .padding(.horizontal, 10).padding(.top, 46).padding(.bottom, 14)
         .frame(width: 160)
         .background(Glass())
+    }
+
+    /// At the foot of the camera list: opens the updates card and looks on GitHub again. Under it, what the last look found.
+    var updatesLine: some View {
+        Button { m.openUpdates() } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                Rectangle().fill(Theme.line).frame(height: 1).padding(.bottom, 7)
+                HStack(spacing: 5) {
+                    Image(systemName: "arrow.triangle.2.circlepath").font(.system(size: 10.5))
+                    Text("Check for updates").font(.system(size: 12)).lineLimit(1).fixedSize()
+                }
+                .foregroundStyle(Theme.dim)
+                if let note = m.updatesNote {
+                    Text(note.text).font(.system(size: 11.5)).foregroundStyle(note.good ? Theme.accent : Theme.faint).lineLimit(1)
+                }
+            }
+            .padding(.leading, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Looks on GitHub for a newer app, newer kits and new cameras. Nothing changes until you click a button on the card.")
+    }
+
+    /// One row of the updates card: what it is, a line about it, and its button.
+    func updateRow<Trailing: View>(_ title: String, _ about: String, dim: Bool = false, bad: Bool = false,
+                                   @ViewBuilder trailing: () -> Trailing) -> some View {
+        VStack(spacing: 0) {
+            Rectangle().fill(Theme.line).frame(height: 1)
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.system(size: 13)).foregroundStyle(dim ? Theme.faint : Theme.text)
+                    Text(about).font(.system(size: 12)).foregroundStyle(bad ? Theme.bad : (dim ? Theme.faint : Theme.dim))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                trailing()
+            }
+            .padding(.vertical, 10)
+        }
+    }
+
+    /// The updates card: a newer kit for each camera on this Mac, a newer version of the app, and new camera kits on the
+    /// kit author's GitHub. Each row's button does that one thing; nothing happens without a click.
+    var updatesOverlay: some View {
+        let u = m.updates
+        let busy = m.running != nil || m.scanning != nil
+        let kits = m.kitUpdates, ready = m.readyCandidates, waiting = m.waitingCandidates
+        let nothing = kits.isEmpty && u.app == nil && ready.isEmpty
+        return ZStack {
+            Color.black.opacity(0.55).contentShape(Rectangle()).onTapGesture {}
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .top, spacing: 11) {
+                    Image(systemName: "arrow.triangle.2.circlepath").font(.system(size: 17)).foregroundStyle(Theme.accent).frame(width: 24)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Updates").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
+                        Text(m.updatesChecked).font(.system(size: 12)).foregroundStyle(Theme.dim).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
+                    if u.checking { ProgressView().controlSize(.small).scaleEffect(0.7) }
+                }
+                .padding(.bottom, 12)
+                ForEach(kits) { c in
+                    let k = m.kits[c.id]
+                    updateRow("\(c.name) kit" + (k?.latestDate.map { " from \(Self.day($0))" } ?? ""),
+                              u.adds[c.id] ?? (k?.installedDate.map { "Newer than your kit from \(Self.day($0))." } ?? "Newer than the kit on this Mac.")) {
+                        Button("Update \(c.name) kit") { m.updateKit(c) }
+                            .buttonStyle(PillButton(enabled: !busy, compact: true)).disabled(busy)
+                    }
+                }
+                if let app = u.app {
+                    updateRow("Arcane Lantern Bridge \(app.version)",
+                              u.appFailure ?? "You have \(Model.appVersion). The app closes, replaces itself and reopens.", bad: u.appFailure != nil) {
+                        if u.appBusy {
+                            ProgressView().controlSize(.small).scaleEffect(0.7)
+                        } else {
+                            Button("Update the app") { m.updateApp() }
+                                .buttonStyle(PillButton(enabled: !busy, compact: true)).disabled(busy)
+                        }
+                    }
+                }
+                ForEach(ready) { c in
+                    updateRow("New camera kit: \(c.name)",
+                              "For firmware \(c.firmware ?? "?"). It passed the app's read-only checks." + (c.untested ? " Its author marks it untested." : "")) {
+                        Button("Add \(c.name)") { m.add(c) }
+                            .buttonStyle(PillButton(enabled: !busy, compact: true)).disabled(busy)
+                    }
+                }
+                if nothing && !u.checking && u.checkedAt != nil && !u.unreachable {
+                    updateRow("Everything is up to date", "Nothing newer for the app or for the kits on this Mac.") { EmptyView() }
+                }
+                if waiting.count == 1, let one = waiting.first {
+                    updateRow("New camera kit: \(one.name)", "Not ready for the app: " + (one.why ?? "it could not be read."), dim: true) { EmptyView() }
+                } else if waiting.count > 1 {
+                    let names = waiting.map(\.name)
+                    updateRow("\(waiting.count) camera kits are not ready for the app",
+                              names.dropLast().joined(separator: ", ") + " and " + names[names.count - 1] + ".", dim: true) { EmptyView() }
+                }
+                Rectangle().fill(Theme.line).frame(height: 1)
+                HStack { Spacer(); Button("Close") { m.updatesCard = false }.buttonStyle(PillButton()) }
+                    .padding(.top, 12)
+            }
+            .padding(18)
+            .frame(width: 470)
+            .background(Theme.panel, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.accent.opacity(0.45), lineWidth: 1))
+        }
     }
 
     var detail: some View {
@@ -2855,7 +3660,7 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 6) {
             headerRow
             if m.isInstalled, let k = m.kits[m.camera.id] { kitLine(k) }
-            if let line = m.notTested { notTestedLine(line).padding(.top, 6) }
+            if !m.pageNotes.isEmpty { notTestedLine(m.pageNotes.joined(separator: "\n")).padding(.top, 6) }
         }
     }
 
@@ -3419,7 +4224,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillFinishLaunching(_ notification: Notification) {
         // A layout snapshot run can never become the active app, so it cannot take keystrokes meant for another window.
         let env = ProcessInfo.processInfo.environment
-        if env["ZVE1_SNAPSHOT"] != nil || env["ALB_SELFTEST"] != nil { NSApp.setActivationPolicy(.prohibited) }
+        if env["ZVE1_SNAPSHOT"] != nil || env["ALB_SELFTEST"] != nil || env["ALB_UPDATE_TEST"] != nil || env["ALB_LOOK_TEST"] != nil { NSApp.setActivationPolicy(.prohibited) }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }

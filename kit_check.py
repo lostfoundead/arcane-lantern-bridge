@@ -22,6 +22,14 @@ import sys
 from pathlib import Path
 
 
+class Refused(Exception):
+    """The kit is not one the app can drive. what: which check said so (files, firmware, questions, commands)."""
+
+    def __init__(self, reason, what):
+        super().__init__(reason)
+        self.reason, self.what = reason, what
+
+
 def fail(reason):
     print("@@ FAILED " + reason, flush=True)
     sys.exit(1)
@@ -32,7 +40,7 @@ def parse(path):
         text = path.read_text(encoding="utf8", errors="replace")
         return text, ast.parse(text)
     except SyntaxError as exc:
-        fail("the new kit's %s could not be read (%s)." % (path.name, exc.msg))
+        raise Refused("the new kit's %s could not be read (%s)." % (path.name, exc.msg), "files")
 
 
 def firmware_of(tree):
@@ -66,51 +74,64 @@ def write_yes(question):
     return "YES" in question and ("write" in question.lower() or "memory" in question.lower())
 
 
+def scripts(kit, prefix):
+    """The two scripts the app runs, each as (path, text, tree). Refused when one of them or the packages list is missing."""
+    tools = Path(kit) / "windows" / "tools" / "camera_tests" / "CT6_memory_read_check"
+    run_py, apply_py = tools / ("%s_run.py" % prefix), tools / ("%s_apply.py" % prefix)
+    for f in (run_py, apply_py, Path(kit) / "macos" / "requirements.txt"):
+        if not f.is_file():
+            raise Refused("the new kit no longer has %s, which the app runs." % f.name, "files")
+    return (run_py,) + parse(run_py), (apply_py,) + parse(apply_py)
+
+
+def firmware(run, apply):
+    """The firmware version the kit says it is for."""
+    fw = firmware_of(run[2]) or firmware_of(apply[2])
+    if fw is None:
+        raise Refused("the new kit does not say which firmware it is for in the way the app reads it.", "firmware")
+    return str(fw)
+
+
+def drives(run, apply):
+    """The questions and commands the app relies on. Returns the other questions, which the app would show to the user."""
+    asked = questions(apply[2])
+    firmware_at = [i for i, q in enumerate(asked) if "firmware" in q.lower()]
+    yes_at = [i for i, q in enumerate(asked) if write_yes(q)]
+    if len(firmware_at) != 1 or len(yes_at) != 1 or firmware_at[0] > yes_at[0]:
+        raise Refused("the new kit no longer asks for the firmware version and then one typed YES, which is how the app confirms a write.", "questions")
+    # Any other question goes to the user as the kit wrote it, so the app has to be able to recognise it when it is
+    # asked: a plain piece of text that does not end on an empty line.
+    if any(q == "?" or not q.split("\n")[-1].strip() for q in asked):
+        raise Refused("the new kit asks a question the app cannot read ahead of time, so it could not show it to you.", "questions")
+    if questions(run[2]):
+        raise Refused("the new kit's check now asks a question the app does not answer.", "questions")
+    for (path, text, _tree), needed in ((apply, ("--dry-run", '"apply"', '"putback"')),
+                                        (run, ("--firmware-shown", "--go", "--selftest", '"check"'))):
+        for word in needed:
+            if word not in text and word.replace('"', "'") not in text:
+                raise Refused("the new kit's %s no longer has %s, which the app uses." % (path.name, word.strip('"')), "commands")
+    return [q.strip() for i, q in enumerate(asked) if i not in (firmware_at[0], yes_at[0])]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--kit", required=True)
     ap.add_argument("--prefix", required=True)
     ap.add_argument("--firmware", required=True)
     a = ap.parse_args()
-
-    kit = Path(a.kit)
-    tools = kit / "windows" / "tools" / "camera_tests" / "CT6_memory_read_check"
-    run_py, apply_py = tools / ("%s_run.py" % a.prefix), tools / ("%s_apply.py" % a.prefix)
-    for f in (run_py, apply_py, kit / "macos" / "requirements.txt"):
-        if not f.is_file():
-            fail("the new kit no longer has %s, which the app runs." % f.name)
-
-    run_text, run_tree = parse(run_py)
-    apply_text, apply_tree = parse(apply_py)
-
-    fw = firmware_of(run_tree) or firmware_of(apply_tree)
-    if fw is None:
-        fail("the new kit does not say which firmware it is for in the way the app reads it.")
-    if str(fw) != a.firmware:
-        fail("the new kit is for firmware %s, and the app is set up for %s." % (fw, a.firmware))
-    print("Firmware: %s, as expected." % fw)
-    print("@@ step 2", flush=True)
-
-    asked = questions(apply_tree)
-    firmware_at = [i for i, q in enumerate(asked) if "firmware" in q.lower()]
-    yes_at = [i for i, q in enumerate(asked) if write_yes(q)]
-    if len(firmware_at) != 1 or len(yes_at) != 1 or firmware_at[0] > yes_at[0]:
-        fail("the new kit no longer asks for the firmware version and then one typed YES, which is how the app confirms a write.")
-    # Any other question goes to the user as the kit wrote it, so the app has to be able to recognise it when it is
-    # asked: a plain piece of text that does not end on an empty line.
-    if any(q == "?" or not q.split("\n")[-1].strip() for q in asked):
-        fail("the new kit asks a question the app cannot read ahead of time, so it could not show it to you.")
-    others = [q.strip() for i, q in enumerate(asked) if i not in (firmware_at[0], yes_at[0])]
-    if questions(run_tree):
-        fail("the new kit's check now asks a question the app does not answer.")
-    for text, name, needed in ((apply_text, apply_py.name, ("--dry-run", '"apply"', '"putback"')),
-                               (run_text, run_py.name, ("--firmware-shown", "--go", "--selftest", '"check"'))):
-        for word in needed:
-            if word not in text and word.replace('"', "'") not in text:
-                fail("the new kit's %s no longer has %s, which the app uses." % (name, word.strip('"')))
-    more = " and %d more that the app will show you (%s)" % (len(others), "; ".join('"%s"' % q for q in others)) if others else ""
-    print("Questions: the firmware version, then YES%s. Commands: all there." % more)
-    print("@@ step 3", flush=True)
+    try:
+        run, apply = scripts(a.kit, a.prefix)
+        fw = firmware(run, apply)
+        if fw != a.firmware:
+            raise Refused("the new kit is for firmware %s, and the app is set up for %s." % (fw, a.firmware), "firmware")
+        print("Firmware: %s, as expected." % fw)
+        print("@@ step 2", flush=True)
+        others = drives(run, apply)
+        more = " and %d more that the app will show you (%s)" % (len(others), "; ".join('"%s"' % q for q in others)) if others else ""
+        print("Questions: the firmware version, then YES%s. Commands: all there." % more)
+        print("@@ step 3", flush=True)
+    except Refused as no:
+        fail(no.reason)
 
 
 if __name__ == "__main__":

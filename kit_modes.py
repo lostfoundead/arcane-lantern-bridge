@@ -3,19 +3,19 @@
   kit_modes.py --kit <kit folder> --prefix zv --out <modes.json> [--python <the kit's Python>] [--list]
 
 Every kit ships one launcher per mode in macos/ (open_gate_apply.command, open_gate_apply_4224x2816.command, ...). A
-launcher the app can offer is exactly two lines of shell under its comments:
+launcher the app can offer goes to its own folder and hands one command to the kit's runner:
 
     cd "$(dirname "$0")" || exit 1
     exec "$PWD/run.sh" apply <command> [--options] "$@"
 
-or, in the kits from 29 Nov 2026 on (A7R V, A9 III, ZV-E10 II), the same run line between lines that only print the
-kit's version and pass the exit status on:
+Around those two lines it may also set the kit's version, name the Terminal window, print a line of plain text and
+pass the runner's exit status on, in the ways the kits have done so far (the A7R V, A9 III and ZV-E10 II kits of
+29 Nov 2026, the FX2 kits of 30 Nov 2026):
 
     VERSION="0.2"
     printf '<the escape code that names the Terminal window>' "<name> - kit $VERSION"
     echo "==== <name>, kit $VERSION: ... ===="
-    cd "$(dirname "$0")" || exit 1
-    "$PWD/run.sh" apply <command> [--options] "$@"
+    "$PWD/run.sh" apply <command> [--options] "$@"      (without exec, then:)
     rc=$?
     echo "(<name>, kit $VERSION, finished)"
     exit $rc
@@ -39,11 +39,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-SCANNER = 4                                     # raise when what is written changes: the app then scans again
+SCANNER = 5                                     # raise when what is written changes: the app then scans again
 EXEC = re.compile(r'^exec\s+"\$PWD/run\.sh"\s+(.*?)\s*"\$@"$')
 RUN = re.compile(r'^"\$PWD/run\.sh"\s+(.*?)\s*"\$@"$')
 CD = 'cd "$(dirname "$0")" || exit 1'
-# The longer form's other lines. What they print is plain text: the kit's version is the only thing filled in.
+# The other lines a plain launcher may have. What they print is plain text: the kit's version is the only thing filled in.
 VERSION = re.compile(r'^VERSION="[0-9A-Za-z.]{1,12}"$')
 SAYS = r'"(?:[^"`\\$]|\$VERSION)*"'
 WINDOW_TITLE = re.compile(r"^printf '\\033\]0;%s\\007' " + SAYS + "$")
@@ -62,7 +62,7 @@ PLAN = re.compile(r"^\s*\d+\.\s+(\S+)\s.*\(library ([0-9a-f]{8,})\.\.\.\)\s*$", 
 
 
 def launcher(path):
-    """(description, [command, option, ...], untested) for a launcher of one of the two plain kinds, else None.
+    """(description, [command, option, ...], untested) for a launcher of the plain kind, else None.
     untested: its comments say the kit's author has not tried it on the camera."""
     said, code, untested = "", [], False
     for line in path.read_text(encoding="utf8", errors="replace").splitlines():
@@ -75,15 +75,22 @@ def launcher(path):
                 said = line.lstrip("#").strip()
             continue
         code.append(line)
-    if len(code) == 2 and code[0] == CD:
-        m = EXEC.match(code[1])
-    elif (len(code) == 8 and VERSION.match(code[0]) and WINDOW_TITLE.match(code[1]) and ECHO.match(code[2]) and code[3] == CD
-          and code[5] == "rc=$?" and ECHO.match(code[6]) and code[7] == "exit $rc"):
-        m = RUN.match(code[4])
+    # Exactly one line that goes to the launcher's folder, then exactly one that runs the kit. Before the run line only
+    # lines that set the version or print plain text; after it (when it is not an exec) only the exit status passed on.
+    runs = [i for i, line in enumerate(code) if EXEC.match(line) or RUN.match(line)]
+    if len(runs) != 1 or code.count(CD) != 1 or code.index(CD) > runs[0]:
+        return None
+    at = runs[0]
+    if not all(line == CD or VERSION.match(line) or WINDOW_TITLE.match(line) or ECHO.match(line) for line in code[:at]):
+        return None
+    m = EXEC.match(code[at])
+    if m:
+        if code[at + 1:]:
+            return None
     else:
-        return None
-    if not m:
-        return None
+        m = RUN.match(code[at])
+        if not all(line in ("rc=$?", "exit $rc") or ECHO.match(line) for line in code[at + 1:]):
+            return None
     words = m.group(1).split()
     if len(words) < 2 or words[0] != "apply" or not WORD.match(words[1]) or not all(FLAG.match(w) for w in words[2:]):
         return None

@@ -8,7 +8,7 @@ APP="$HERE/build/Arcane Lantern Bridge.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 swiftc -O -parse-as-library -target arm64-apple-macos13 "$HERE/Sources/main.swift" -o "$APP/Contents/MacOS/ArcaneLanternBridge"
-cp "$HERE/runner.sh" "$HERE/reconnect_test.py" "$HERE/kit_check.py" "$HERE/kit_modes.py" "$APP/Contents/Resources/"
+cp "$HERE/runner.sh" "$HERE/reconnect_test.py" "$HERE/kit_check.py" "$HERE/kit_modes.py" "$HERE/kit_probe.py" "$APP/Contents/Resources/"
 # The app icon (concept C, the open-gate frame), drawn by icon/make_icons.swift. Remade only if it is missing.
 if [ ! -f "$HERE/icon/AppIcon.icns" ]; then
   swiftc -O "$HERE/icon/make_icons.swift" -o "$HERE/icon/make_icons"
@@ -26,8 +26,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleExecutable</key><string>ArcaneLanternBridge</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.3.0</string>
-  <key>CFBundleVersion</key><string>10</string>
+  <key>CFBundleShortVersionString</key><string>0.4.0</string>
+  <key>CFBundleVersion</key><string>11</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
