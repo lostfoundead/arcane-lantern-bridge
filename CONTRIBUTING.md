@@ -11,7 +11,7 @@ Thanks for wanting to make this better. This app runs code that writes to a came
    ZVE1_DEMO=idle "build/Arcane Lantern Bridge.app/Contents/MacOS/ArcaneLanternBridge"
    ```
 
-   Modes: `idle`, `menu`, `mainmode`, `pal`, `palmenu`, `palconfirm`, `ran`, `ranmenu`, `ranconfirm`, `randone`, `stopped`, `stoppedearly`, `scanning`, `ready`, `confirm`, `question`, `run`, `replug`, `movieopen`, `movie`, `movieback`, `checking`, `done`, `doneeject`, `doneejected`, `donechecked`, `report`, `reportsaved`, `modedone`, `notready`, `update`, `updating`, `updatefail`, `updated`, `new`, `newcam`, `newcamkit`, `updates`, `updatesadd`, `updatesmany`, `updatesnone`, `autocam`. Add `ZVE1_SNAPSHOT=/path/file.png` to save a picture of the window and quit.
+   Modes: `idle`, `menu`, `mainmode`, `pal`, `palmenu`, `palconfirm`, `ran`, `ranmenu`, `ranconfirm`, `randone`, `stopped`, `stoppedearly`, `scanning`, `ready`, `confirm`, `question`, `run`, `replug`, `movieopen`, `movie`, `movieback`, `checking`, `done`, `doneeject`, `doneejected`, `donechecked`, `report`, `reportsaved`, `modedone`, `notready`, `update`, `updating`, `updatefail`, `updated`, `new`, `newcam`, `newcamkit`, `updates`, `updatesadd`, `updatesmany`, `updatesnone`, `autocam`, `addons`, `addonsmenu`, `addonsconfirm`, `addonswait`, `addonsdone`. Add `ZVE1_SNAPSHOT=/path/file.png` to save a picture of the window and quit.
 
    There is also a self-test of the part that passes a mode and its answers to a kit. It runs the real code against a stand-in kit in a folder of its own, with no camera and no password, and writes one PASS or FAIL line per check:
 
@@ -43,6 +43,7 @@ The code avoids `@State` on purpose: its macro needs full Xcode, and the build m
 - **FX2:** its newer kits ask "NTSC or PAL", which the app now shows to the user. Nobody has run that on a camera.
 - **Launchers the app leaves out:** the FX2's `arm_open_gate` and `open_gate_fast` have their own logic, so they are not in the list.
 - **A7 IV and A7C II:** their kits use different launchers (4K and 5.7K variants) and are not in the app yet.
+- **Add-ons on a camera:** version 0.5.0 can send a kit's add-ons with an open-gate mode (in the same Apply, or as a run right after it). That has only been tried against a stand-in kit and the kits' own practice runs. A report from a real camera, working or not, is the most useful thing right now. The wait before a run right after an Apply (`followUpTick`: 8 seconds, with the camera back as a USB drive for 3) is a guess.
 - **New kits arrive by themselves now:** a kit that passes `kit_probe.py` can be added from the updates card with no change to the app. The kits below do not pass yet.
 - **A1, A1 II, A7 III, A7C and A7S:** not in the app yet. The A7S kit (30 November 2026) has no Mac launchers. The A1 kit asks its two questions in two places, which the app's check refuses as written; the A1 II and A7 III kits have test launchers only; the A7C kit has no Mac launchers.
 - **Test launchers with `--movie-check`** (A6700, A7R V, A9 III, ZV-E10 II): held back, because the app adds `--no-movie-session` to run the closing check itself and the kits refuse the two together. The A7R V and A9 III kits ask for `test0` first, so offering these tests matters there.

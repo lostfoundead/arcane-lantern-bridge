@@ -47,6 +47,15 @@ let cameras: [Camera] = [
            untested: true),
 ]
 
+/// How a mode goes on together with an open-gate mode (an add-on), as kit_modes.py read it from the kit's own words.
+struct AddOn: Codable, Hashable {
+    /// The options that add it to an open-gate mode's own Apply, where the kit's apply script has such options.
+    /// Empty for an add-on that can only be a run of its own, right after the Apply.
+    var flags: [String]
+    /// The open-gate modes whose practice run passed with those options added.
+    var with: [String]
+}
+
 /// One mode of a kit, as kit_modes.py read it from the kit's own Mac launcher (macos/<id>.command).
 struct KitMode: Codable, Identifiable, Hashable {
     struct Back: Codable, Hashable {
@@ -85,6 +94,8 @@ struct KitMode: Codable, Identifiable, Hashable {
     /// "pal" for a mode made for cameras set to PAL (its launcher is named so, takes --pal, or says so).
     var region: String? = nil
     var forPAL: Bool { region == "pal" }
+    /// Set for a mode the kit describes as going on together with an open-gate mode.
+    var addon: AddOn? = nil
 
     var addedDate: Date? { added.flatMap { ISO8601DateFormatter().date(from: $0) } }
 
@@ -221,6 +232,7 @@ struct USBPrompt: Equatable {
         case checking // the last check is running: keep the cable in
         case done     // finished: safe to unplug, with what to know next
         case advice   // a Check said NOT READY: why, in plain words, and the steps that fix it
+        case adding   // between an Apply and an add-on that runs after it: waiting for the camera to be back on USB
     }
     var kind: Kind
     var title: String
@@ -416,6 +428,23 @@ final class Model: ObservableObject {
     @Published var hoverMode: String?
     /// A question from the kit that the app has no answer for: shown to the user as the kit wrote it.
     @Published var question: String?
+    /// The add-ons ticked in step 3, by camera id (ids of the add-on modes).
+    @Published var ticked: [String: Set<String>] = [:]
+    /// Step 3's add-on list is open.
+    @Published var addOnMenu = false
+    @Published var hoverAddOn: String?
+    /// The kit's practice run of the picked mode with the ticked add-ons is running (before the Apply dialog).
+    @Published var practicing = false
+    /// Why an Apply with add-ons did not start: the kit's own practice run refused the combination.
+    @Published var addOnProblem: String?
+    private var practiced: [String]?             // the exact words the kit's practice run last passed
+    private var followUps: [KitMode] = []        // add-ons still to go on, each as a run of its own, after the Apply
+    private var following: KitMode?              // the one of them that is running, or about to
+    private var followSince: Date?               // when the run before it ended
+    private var driveSince: Date?                // since when the camera has been back as a USB drive
+    private var addedOn: [KitMode] = []          // the add-ons that went on with or after the last Apply
+    private var notAdded: [String] = []          // those that did not, by name
+    private var mainSteps: Int?                  // the Apply's own "All N steps passed", kept while add-ons run
     let answerBox = AnswerBox()
     /// Cameras added from the kit author's list (added-cameras.json), after the built-in ones in the list.
     @Published var added: [Camera] = []
@@ -429,7 +458,7 @@ final class Model: ObservableObject {
     nonisolated static let kitOwner = "ArcaneLantern"
     nonisolated static let kitSuffix = "-open-gate-test"
     nonisolated static var appVersion: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0" }
-    static let scanner = 5                       // the version of kit_modes.py's output this app reads
+    static let scanner = 6                       // the version of kit_modes.py's output this app reads
     /// What the kit in use says about itself, by camera id: untested on this camera or not. Empty until it is read.
     @Published var kitUntested: [String: Bool] = [:]
     private var kitQuestions: [String: [String]] = [:]
@@ -625,6 +654,45 @@ final class Model: ObservableObject {
                         .map { kit($0.0, $0.1, false, "this kit is built differently from the kits the app runs.") }
                 }
             }
+            if ["addons", "addonsmenu", "addonsconfirm", "addonswait", "addonsdone"].contains(mode) {
+                // Add-ons, as kit_modes.py reads them from the ZV-E1 kit of 2 Dec. addons: one ticked. addonsmenu: the
+                // list. addonsconfirm: the Apply dialog. addonswait: between the Apply and an add-on. addonsdone: the end.
+                var list = modes["zve1"] ?? []
+                for i in list.indices { list[i].fingerprint = list[i].id == "open_gate_apply_4224x2816_300mbps" ? "7df5b93d39aca75b" : nil }
+                let gates = list.map(\.id)
+                let add = { (id: String, command: String, title: String, flags: [String], d: Int, pal: Bool) -> KitMode in
+                    var a = KitMode.builtin(cameras[0])
+                    a.id = id; a.command = command; a.main = false; a.title = title; a.openGate = false; a.toggles = []; a.putback = nil
+                    a.closing = false; a.added = ISO8601DateFormatter().string(from: day(d)!)
+                    a.addon = AddOn(flags: flags, with: flags.isEmpty ? [] : gates)
+                    if pal { a.region = "pal" }
+                    return a
+                }
+                list += [add("nr_off_apply", "nr-off", "Noise reduction off (temporal + spatial)", ["--nr-off"], 30, false),
+                         add("nr_off_all_apply", "nr-off", "Noise reduction off (temporal + spatial + LIM28)", ["--nr-off", "--lim28-off"], 30, false),
+                         add("dsqmenu_apply", "dsqmenu", "De-Squeeze Display menu item", [], 29, false),
+                         add("burst80_apply", "burst80", "RAW burst 80 ms (stills, contributed)", [], 29, false),
+                         add("hevc25_apply", "hevc25", "HEVC 10-bit for XAVC S 4K 25p 100M 4:2:0 (PAL, contributed)", ["--hevc"], 29, true)]
+                modes["zve1"] = list
+                kits["zve1"]?.installedDate = day(30); kits["zve1"]?.latestDate = day(30)
+                chosen["zve1"] = "open_gate_apply_4224x2816_300mbps"
+                ticked["zve1"] = mode == "addons" || mode == "addonsmenu" ? ["nr_off_apply"] : ["nr_off_apply", "dsqmenu_apply"]
+                if mode == "addonsmenu" { addOnMenu = true }
+                if mode == "addonsconfirm" { ready = ["zve1"]; ticks = [0, 1, 2]; status = "VERDICT READY (stock preflight)"; dialog = RunDialog(action: .apply, needsPassword: true) }
+                if mode == "addonswait" {
+                    appliedSteps = 9; appliedMode = self.mode
+                    followUps = list.filter { $0.id == "dsqmenu_apply" }
+                    waitForNext()
+                    followSince = nil
+                }
+                if mode == "addonsdone" {
+                    appliedSteps = 9; appliedMode = self.mode; status = "Applied: \(sentenceName(self.mode))"
+                    addedOn = list.filter { ["nr_off_apply", "dsqmenu_apply"].contains($0.id) }
+                    var card = appliedDone(".")
+                    card.cable = .pluggedIn; card.mounted = true
+                    prompt = card
+                }
+            }
             if mode == "autocam" {
                 // A camera added from the kit author's list, before its kit is downloaded.
                 if let cam = Self.plainCamera(id: "a7s", name: "A7S", prefix: "a7s", firmware: "3.20", commit: String(repeating: "d", count: 40), untested: true) {
@@ -748,8 +816,9 @@ final class Model: ObservableObject {
     var mode: KitMode {
         let list = offered
         if let id = chosen[camera.id], let picked = list.first(where: { $0.id == id }) { return picked }
+        // An add-on is never picked by itself: it is something to tick, or to choose on purpose.
         let g = groups
-        if g.count > 1, let newest = g.first?.modes.first { return newest }
+        if g.count > 1, let newest = g.lazy.compactMap({ $0.modes.first(where: { $0.addon == nil }) }).first { return newest }
         return list.first(where: \.main) ?? list[0]
     }
 
@@ -870,7 +939,7 @@ final class Model: ObservableObject {
     nonisolated static func runnable(_ m: KitMode) -> Bool {
         func word(_ s: String) -> Bool { !s.isEmpty && s.first != "-" && s.allSatisfy { $0.isASCII && ($0.isLowercase || $0.isNumber || $0 == "-") } }
         func flag(_ s: String) -> Bool { s.hasPrefix("--") && word(String(s.dropFirst(2))) }
-        guard word(m.command), m.flags.allSatisfy(flag), m.toggles.allSatisfy(flag) else { return false }
+        guard word(m.command), m.flags.allSatisfy(flag), m.toggles.allSatisfy(flag), m.addon?.flags.allSatisfy(flag) ?? true else { return false }
         if let b = m.putback { return word(b.command) && b.flags.allSatisfy(flag) }
         return true
     }
@@ -903,6 +972,150 @@ final class Model: ObservableObject {
             }
         }
         do { try p.run() } catch { scanning = nil }
+    }
+
+    // MARK: Add-ons
+
+    /// The add-ons the kit offers for the mode picked in step 3: the ones that ride along in its Apply first, then
+    /// the ones that run right after. None unless the picked mode is an open-gate mode.
+    var addOns: [KitMode] {
+        let md = mode
+        guard md.openGate, md.addon == nil else { return [] }
+        // For this camera's region first; then the ones that ride along; a plainer one before its fuller form.
+        func place(_ a: KitMode) -> (Int, Int, Int, String) { (a.forPAL == md.forPAL ? 0 : 1, ridesAlong(a, md) ? 0 : 1, a.addon?.flags.count ?? 0, a.title) }
+        return offered.filter { $0.addon != nil }.sorted { place($0) < place($1) }
+    }
+
+    /// This add-on's options go into the open-gate mode's own Apply: the kit has options for it, and its practice
+    /// run of the mode with them passed when the kit was read.
+    func ridesAlong(_ add: KitMode, _ md: KitMode) -> Bool {
+        guard let a = add.addon else { return false }
+        return !a.flags.isEmpty && a.with.contains(md.id)
+    }
+
+    /// The ticked add-ons, among those offered for the picked mode.
+    var chosenAddOns: [KitMode] {
+        let on = ticked[camera.id] ?? []
+        return addOns.filter { on.contains($0.id) }
+    }
+
+    func toggleAddOn(_ add: KitMode) {
+        guard running == nil, !practicing else { return }
+        var on = ticked[camera.id] ?? []
+        if on.contains(add.id) { on.remove(add.id) } else { on.insert(add.id) }
+        ticked[camera.id] = on
+        addOnProblem = nil
+    }
+
+    /// The options the ticked ride-along add-ons add to the picked mode's Apply.
+    func riderFlags(_ md: KitMode) -> [String] {
+        var flags: [String] = []
+        for add in chosenAddOns where ridesAlong(add, md) {
+            for f in add.addon?.flags ?? [] where !md.flags.contains(f) && !flags.contains(f) { flags.append(f) }
+        }
+        return flags
+    }
+
+    /// Exactly what an Apply of the picked mode passes to the kit: its command and options, the More menu's two
+    /// switches, the options of the ticked add-ons that ride along, and --no-movie-session where the app runs the
+    /// closing check itself.
+    func applyWords(_ md: KitMode) -> [String] {
+        let screenOff = !screenSteps && md.toggles.contains("--no-screen") ? ["--no-screen"] : []
+        let metaOff = !headerHeight && md.toggles.contains("--no-meta") ? ["--no-meta"] : []
+        let movie = appRunsMovieCheck(camera) && (md.main || md.closing)
+        return ["cmd=" + md.command] + md.flags + screenOff + metaOff + riderFlags(md) + (movie ? ["--no-movie-session"] : [])
+    }
+
+    /// Names in a sentence: "A", "A and B", "A, B and C".
+    static func list(_ names: [String]) -> String {
+        names.count < 2 ? names.joined() : names.dropLast().joined(separator: ", ") + " and " + names[names.count - 1]
+    }
+
+    /// The kit's own practice run (--dry-run, no camera) of exactly the words an Apply with ride-along add-ons would
+    /// send. Each add-on passed it with this mode when the kit was read; this is the combination as a whole, with the
+    /// More menu's switches as they are now. Only when it passes does the Apply go on to its dialog.
+    private func practiceRun(then action: Action) {
+        guard !practicing, let runner = Bundle.main.path(forResource: "runner", ofType: "sh") else { return }
+        let cam = camera, words = applyWords(mode)
+        let logFile = support.appendingPathComponent("practice.log")
+        try? FileManager.default.removeItem(at: logFile)
+        let args = [runner, "dry", dir(cam).path, logFile.path, "-", "-", cam.prefix, cam.repo, commit(for: cam)] + words
+        practicing = true
+        addOnProblem = nil
+        status = "Practice run with the add-ons…"
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let code = Self.toolStatus("/bin/bash", args)
+            let said = (try? String(contentsOf: logFile, encoding: .utf8)) ?? ""
+            DispatchQueue.main.async {
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.practicing = false
+                    self.status = ""
+                    guard self.camera == cam, self.applyWords(self.mode) == words else { return }     // changed meanwhile
+                    if code == 0 {
+                        self.practiced = words
+                        self.run(action)
+                    } else {
+                        let lines = said.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+                            .filter { !$0.isEmpty && !$0.hasPrefix("### EXIT") }
+                        self.addOnProblem = "The kit's practice run refused this combination" + (lines.last.map { ": " + $0.prefix(160) } ?? ".")
+                            + " Nothing was sent. Untick an add-on and try again."
+                    }
+                }
+            }
+        }
+    }
+
+    /// After an Apply with add-ons that run on their own: waits for the camera, then runs the next one.
+    private func waitForNext() {
+        guard let next = followUps.first else { return }
+        followSince = Date()
+        driveSince = nil
+        status = "Adding \(next.title)"
+        prompt = USBPrompt(kind: .adding, title: "Adding \(next.title)",
+                           detail: "Waiting for the camera to come back on USB. Keep it switched on, in stills mode, with the cable in.")
+    }
+
+    /// Called twice a second while an add-on waits its turn. After every session the camera drops off USB by itself
+    /// and comes back, so the next run starts only once 8 seconds have passed and the camera has been back as a USB
+    /// drive for 3 of them. After 25 seconds without it, the card asks for the cable.
+    func followUpTick(now: Date = Date()) {
+        guard following == nil, running == nil, dialog == nil, !followUps.isEmpty, let since = followSince else { return }
+        if usb == .drive { driveSince = driveSince ?? now } else { driveSince = nil }
+        let waited = now.timeIntervalSince(since)
+        if waited >= 8, let back = driveSince, now.timeIntervalSince(back) >= 3 {
+            followSince = nil
+            following = followUps.removeFirst()
+            prompt = nil
+            if selfTesting || Self.sudoRemembers() {
+                start(.apply, password: nil)
+                if running == nil && dialog == nil { stopAdding() }
+            } else {
+                passwordBox.text = ""
+                dialog = RunDialog(action: .apply, needsPassword: true)
+            }
+        } else if waited >= 25, var card = prompt, card.kind == .adding, card.lines.isEmpty {
+            card.detail = "The camera has not come back on USB. Keep it switched on, in stills mode."
+            card.lines = ["Unplug the cable, wait 5 seconds, and reconnect it"]
+            prompt = card
+        }
+    }
+
+    /// The add-on that is waiting or running, for the dialog and the card.
+    var addingName: String? { following?.title ?? (followSince != nil ? followUps.first?.title : nil) }
+
+    /// An add-on that was to go on after the Apply did not (the kit stopped it, it could not start, or the user gave
+    /// up waiting): the open-gate mode stays applied, the add-ons still waiting are dropped, and the done card says
+    /// which ones are not on.
+    func stopAdding() {
+        guard following != nil || !followUps.isEmpty else { return }
+        notAdded = ([following].compactMap { $0 } + followUps).map(\.title)
+        following = nil
+        followUps = []
+        followSince = nil
+        appliedSteps = mainSteps
+        status = appliedMode?.main == false ? "Applied: \(sentenceName(appliedMode ?? mode))" : "Open gate is on"
+        prompt = appliedDone(appliedNote)
     }
 
     // MARK: Kit versions
@@ -1447,6 +1660,7 @@ final class Model: ObservableObject {
 
     /// Follows the cable for an open prompt, and opens one when the camera is stuck in service mode while nothing runs.
     private func updatePrompt() {
+        followUpTick()
         if usb == .service && running == nil && prompt == nil && dialog == nil { serviceSeen += 1 } else { serviceSeen = 0 }
         if prompt == nil, let pending = pendingReplug, Date().timeIntervalSince(pending.since) >= 5 {
             var shown = pending.prompt
@@ -1736,6 +1950,12 @@ final class Model: ObservableObject {
     private func appliedCard(_ note: String, title: String?, toMovie: Bool) -> USBPrompt {
         let steps = appliedSteps.map { "All \($0) steps passed" } ?? "All the steps passed"
         var lines = ["You can unplug the camera now"]
+        if !addedOn.isEmpty {
+            lines.append("Added: \(Self.list(addedOn.map(\.title))). Put back leaves add-ons on; a battery pull clears them.")
+        }
+        if !notAdded.isEmpty {
+            lines.append("Not added: \(Self.list(notAdded)). The kit stopped there, or the camera did not come back. Show log has the reason.")
+        }
         let first = toMovie ? "Then switch to movie mode. " : ""
         if let m = appliedMode, !m.main {
             // Any other mode of the kit: the same plain rules for every camera, and the kit's page for the rest.
@@ -1814,8 +2034,11 @@ final class Model: ObservableObject {
     /// Runs one action. Anything that talks to the camera goes through sudo: one dialog first when there is something to
     /// confirm or sudo needs the password; none at all for Check when sudo still remembers it.
     func run(_ action: Action) {
-        guard running == nil, scanning == nil, dialog == nil else { return }
+        guard running == nil, scanning == nil, dialog == nil, !practicing else { return }
         modeMenu = false
+        addOnMenu = false
+        // Add-ons that ride along: first the kit's own practice run of exactly what would be sent.
+        if action == .apply, !riderFlags(mode).isEmpty, practiced != applyWords(mode) { practiceRun(then: action); return }
         guard action.needsRoot else { start(action, password: nil); return }
         let confirm = action == .apply || action == .putback || action == .reconnect
         let remembered = Self.sudoRemembers()
@@ -1839,6 +2062,7 @@ final class Model: ObservableObject {
     func cancelDialog() {
         passwordBox.text = ""
         dialog = nil
+        if following != nil { stopAdding() }                                     // the password for an add-on's own run was not given
         if readingForReport { readingForReport = false; report = Report() }      // back to the report card, no reading
     }
 
@@ -2023,7 +2247,7 @@ final class Model: ObservableObject {
         var commit = self.commit(for: cam)
         // The mode picked in step 3: the kit's own command and options for it, and the More menu's two switches where
         // this mode takes them.
-        let md = mode
+        let md = action == .apply ? (following ?? mode) : mode
         guard Self.runnable(md) else { return }
         let screenOff = !screenSteps && md.toggles.contains("--no-screen") ? ["--no-screen"] : []
         let metaOff = !headerHeight && md.toggles.contains("--no-meta") ? ["--no-meta"] : []
@@ -2039,9 +2263,20 @@ final class Model: ObservableObject {
         case .reconnect:
             extra = [firmware]
         case .apply, .putback:
-            if action == .apply {
-                extra = ["cmd=" + md.command] + md.flags + screenOff + metaOff
+            if action == .apply, let add = following {
+                // An add-on as a run of its own: the kit's own command for it, exactly as its launcher has it.
+                extra = ["cmd=" + add.command] + add.flags
+            } else if action == .apply {
+                extra = applyWords(md)
+                // The options of ride-along add-ons are only sent once the kit's own practice run of exactly these
+                // words has passed (run, practiceRun).
+                guard riderFlags(md).isEmpty || practiced == extra else { return }
                 appliedMode = md
+                addedOn = chosenAddOns.filter { ridesAlong($0, md) }
+                followUps = chosenAddOns.filter { !ridesAlong($0, md) }
+                followSince = nil
+                notAdded = []
+                mainSteps = nil
             } else {
                 guard let back = md.putback else { return }
                 extra = ["cmd=" + back.command] + back.flags + screenOff
@@ -2049,8 +2284,7 @@ final class Model: ObservableObject {
             // The kit's own closing session in movie mode starts as soon as the camera has left USB and come back. After every
             // session the ZV-E1 briefly shows as another USB device (054C:096F) by itself, which counts as leaving, so that
             // session could start before anyone had switched to movie mode. The app runs it instead, after its own prompt.
-            appMovie = action == .apply && appRunsMovieCheck(cam) && (md.main || md.closing)
-            if appMovie { extra.append("--no-movie-session") }
+            appMovie = action == .apply && following == nil && extra.last == "--no-movie-session"
             // The kit asks its questions on its input. With the kit's questions known (kit_modes.py read them), that
             // input is a pipe and each answer is written when the kit asks (answerIfAsked): the firmware version the
             // user typed in this window (the kit still compares it itself), the YES only after the confirmation
@@ -2085,7 +2319,7 @@ final class Model: ObservableObject {
         failed = false
         log = ""
         callout = []
-        status = "\(action.title): running"
+        status = action == .apply && following != nil ? "Adding \(md.title)" : "\(action.title): running"
         running = action
         pendingReplug = nil
         if action == .apply { appliedSteps = nil }
@@ -2281,6 +2515,7 @@ final class Model: ObservableObject {
                 failed = true
                 showDetails = true
                 status = "Not started. See the log."
+                if following != nil { stopAdding() }
             }
             return
         }
@@ -2324,8 +2559,14 @@ final class Model: ObservableObject {
         // A replug the kit asked for at the very end (the reconnect test's NEEDS THE CABLE) still needs its prompt.
         if let pending = pendingReplug, prompt == nil { prompt = pending.prompt }
         switch action {
+        case .apply where code != 0 && sawExit && following != nil:
+            // The open-gate mode is on; the kit stopped an add-on that was to go on after it. The log has its reason.
+            failed = false
+            stopAdding()
         case .apply where code != 0 && sawExit, .putback where code != 0 && sawExit:
             // The kit stopped partway. Say why and what to do, in place of "stopped, see the log" alone.
+            followUps = []
+            addedOn = []
             let used = action == .apply ? (appliedMode ?? mode) : mode
             if let card = Self.stoppedCard(log: log, applying: action == .apply, forPAL: used.forPAL) {
                 status = card.title
@@ -2346,6 +2587,14 @@ final class Model: ObservableObject {
             // Every step checked its own bytes as it ran, so the apply is done here. The camera's own check in movie
             // mode is an extra the done card offers.
             hasReading = false
+            if let add = following {
+                addedOn.append(add)
+                following = nil
+                appliedSteps = mainSteps
+            } else {
+                mainSteps = appliedSteps
+            }
+            if !followUps.isEmpty { waitForNext(); break }
             status = appliedMode?.main == false ? "Applied: \(sentenceName(appliedMode ?? mode))" : "Open gate is on"
             prompt = appliedDone(appliedNote)
         case .putback where code == 0 && sawExit:
@@ -2418,6 +2667,14 @@ extension Model {
                 with got.open("a") as f:
                     f.write(text + "\\n")
             print("args: " + " ".join(sys.argv[1:]), flush=True)
+            if "--dry-run" in sys.argv:
+                if "--never" in sys.argv:
+                    sys.exit("--never does not go with this. Nothing was sent.")
+                print("  1. check\\n  2. L13  a stand-in step")
+                sys.exit(0)
+            if sys.argv[1] == "refused":
+                print("STOPPED before the first step: a stand-in refusal. Nothing was sent.")
+                sys.exit(1)
             keep(input("\(firmwareQ)").strip())
             if sys.argv[1] == "og2560":
                 keep(input("Type NTSC or PAL: ").strip())
@@ -2729,6 +2986,100 @@ extension Model {
                   ((try? JSONDecoder().decode(KitModes.self, from: Data(#"{"scanner":4,"commit":"x","questions":[],"modes":[]}"#.utf8)))?.untested ?? false) == false
                   && (try? JSONDecoder().decode(KitModes.self, from: Data(#"{"scanner":4,"commit":"x","questions":[],"untested":true,"modes":[]}"#.utf8)))?.untested == true)
 
+            // 12d. Add-ons: one that rides along in the open-gate mode's own Apply, one that runs right after it.
+            prompt = nil; failed = false; dialog = nil
+            screenSteps = true; headerHeight = true
+            var rider = main
+            rider.id = "nr_off_apply"; rider.command = "nr-off"; rider.main = false; rider.openGate = false
+            rider.title = "Noise reduction off (temporal + spatial)"; rider.toggles = []; rider.putback = nil; rider.closing = false
+            rider.addon = AddOn(flags: ["--nr-off"], with: [fast.id])
+            var never = rider
+            never.id = "never_apply"; never.command = "never"; never.title = "An add-on the kit refuses here"; never.addon = AddOn(flags: ["--never"], with: [fast.id])
+            var later = rider
+            later.id = "dsqmenu_apply"; later.command = "dsqmenu"; later.title = "De-Squeeze Display menu item"; later.addon = AddOn(flags: [], with: [])
+            var stops = later
+            stops.id = "refused_apply"; stops.command = "refused"; stops.title = "An add-on the kit stops"
+            modes[cam.id] = [main, fast, rider, never, later, stops]
+            chosen[cam.id] = fast.id
+            check("add-ons: offered for an open-gate mode, the ones that ride along first", addOns.map(\.id) == [never.id, rider.id, stops.id, later.id],
+                  addOns.map(\.id).joined(separator: " "))
+            chosen[cam.id] = rider.id
+            check("add-ons: none are offered when the picked mode is an add-on itself", addOns.isEmpty && chosenAddOns.isEmpty)
+            var olderGate = fast, newerAdd = rider
+            olderGate.added = "2026-11-28T12:00:00Z"; newerAdd.added = "2026-12-02T12:00:00Z"
+            var oldest = main
+            oldest.added = "2026-11-24T12:00:00Z"
+            modes[cam.id] = [oldest, olderGate, newerAdd]
+            chosen[cam.id] = nil
+            check("add-ons: the newest mode picked by itself is never an add-on", mode.id == fast.id && groups.first?.modes.first?.id == rider.id, mode.id)
+            modes[cam.id] = [main, fast, rider, never, later, stops]
+            chosen[cam.id] = main.id
+            ticked[cam.id] = [rider.id]
+            check("add-ons: one that did not pass with this mode does not ride along", !ridesAlong(rider, main) && riderFlags(main).isEmpty)
+            chosen[cam.id] = fast.id
+            ticked[cam.id] = [rider.id, later.id]
+            check("add-ons: a ticked ride-along adds its option to exactly what the Apply sends",
+                  applyWords(fast) == ["cmd=apply4224", "--rate300", "--nr-off", "--no-movie-session"], applyWords(fast).joined(separator: " "))
+            try? fm.removeItem(at: got)
+            start(.apply, password: nil)
+            check("add-ons: nothing is sent before the kit's practice run of that combination", running == nil && given().isEmpty)
+            ticked[cam.id] = [never.id]
+            run(.apply)
+            var practisedEnd = await wait { !practicing && addOnProblem != nil }
+            check("add-ons: a combination the kit's practice run refuses is not sent, and the app says so",
+                  practisedEnd && dialog == nil && running == nil && addOnProblem?.contains("--never does not go with this") == true, addOnProblem ?? "no line")
+            ticked[cam.id] = [rider.id, later.id]
+            addOnProblem = nil
+            run(.apply)
+            practisedEnd = await wait { !practicing && (dialog != nil || running != nil) }
+            check("add-ons: after a passed practice run the Apply goes on to its dialog", practisedEnd && addOnProblem == nil)
+            dialog = nil
+            try? fm.removeItem(at: got)
+            start(.apply, password: nil)
+            ended = await wait { running == nil }
+            check("add-ons: the ride-along's option is in the kit's command", ended && log.contains("args: apply4224 --rate300 --nr-off --no-movie-session\n"),
+                  log.components(separatedBy: "\n").first ?? "")
+            check("add-ons: then the app waits for the camera before the add-on that runs after", prompt?.kind == .adding
+                  && prompt?.title == "Adding De-Squeeze Display menu item" && status == "Adding De-Squeeze Display menu item", prompt?.title ?? "no card")
+            usb = USBState.none
+            followUpTick(now: Date().addingTimeInterval(30))
+            check("add-ons: no run while the camera is away, and after a while the card asks for the cable", running == nil
+                  && prompt?.lines == ["Unplug the cable, wait 5 seconds, and reconnect it"])
+            usb = .drive
+            followUpTick(now: Date().addingTimeInterval(40))
+            check("add-ons: not at the first sight of the camera either", running == nil && prompt?.kind == .adding)
+            try? fm.removeItem(at: got)
+            followUpTick(now: Date().addingTimeInterval(44))
+            ended = await wait { running == nil && prompt?.kind == .done }
+            check("add-ons: the add-on then runs as the kit's own command, with the two usual answers", ended && log.contains("args: dsqmenu\n")
+                  && given() == "2.02|YES|", log.components(separatedBy: "\n").first ?? "")
+            check("add-ons: the done card names what was added and keeps the Apply's own step count",
+                  prompt?.lines.contains("Added: Noise reduction off (temporal + spatial) and De-Squeeze Display menu item. Put back leaves add-ons on; a battery pull clears them.") == true
+                  && prompt?.detail == "All 1 steps passed.", (prompt?.detail ?? "") + " / " + (prompt?.lines.joined(separator: " / ") ?? "no card"))
+            prompt = nil
+            ticked[cam.id] = [stops.id, later.id]
+            start(.apply, password: nil)
+            ended = await wait { running == nil && prompt?.kind == .adding }
+            followUpTick(now: Date().addingTimeInterval(40))
+            followUpTick(now: Date().addingTimeInterval(44))
+            ended = await wait { running == nil && prompt?.kind == .done }
+            check("add-ons: when the kit stops an add-on, the open-gate mode stays reported as applied and the card says what is not on",
+                  ended && prompt?.title == "Done. Open gate 4224 × 2816 · 300 Mbps is applied"
+                  && prompt?.lines.contains { $0.hasPrefix("Not added: An add-on the kit stops and De-Squeeze Display menu item.") } == true
+                  && log.contains("args: refused\n") && !log.contains("args: dsqmenu"), prompt?.lines.joined(separator: " / ") ?? "no card")
+            prompt = nil
+            ticked[cam.id] = [later.id]
+            start(.apply, password: nil)
+            ended = await wait { running == nil && prompt?.kind == .adding }
+            stopAdding()
+            check("add-ons: Stop adding ends the wait with the same card", prompt?.kind == .done
+                  && prompt?.lines.contains { $0.hasPrefix("Not added: De-Squeeze Display menu item.") } == true)
+            followUpTick(now: Date().addingTimeInterval(60))
+            check("add-ons: and nothing more runs afterwards", running == nil && prompt?.kind == .done)
+            prompt = nil; ticked[cam.id] = []; failed = false; showDetails = false
+            modes[cam.id] = [main, asks, fast]
+            screenSteps = false; headerHeight = false
+
             // 12c. Updates: GitHub's answers, a first look at a kit, adding a camera, and the app's own update. No network.
             check("updates: versions compare number by number",
                   Self.newer("0.4.0", than: "0.3.9") && Self.newer("0.10.0", than: "0.9.9") && Self.newer("1.0", than: "0.9.9")
@@ -2874,6 +3225,13 @@ extension Model {
                     lines.append("      not run yet: " + (offered.filter { notRunYet($0) }.map { rowName($0) }.joined(separator: " | ").nilIfEmpty ?? "none")
                                  + "   has run: " + (offered.filter { hasRun($0) }.map { rowName($0) }.joined(separator: " | ").nilIfEmpty ?? "none"))
                     lines.append("      PAL modes: " + (offered.filter(\.forPAL).map { rowName($0) }.joined(separator: " | ").nilIfEmpty ?? "none"))
+                    for id in ["open_gate_apply", "open_gate_apply_4224x2816_300mbps", "burst80_apply"] where offered.contains(where: { $0.id == id }) {
+                        chosen[cam.id] = id
+                        lines.append("      add-ons for \(rowName(mode)): " + (addOns.map { add in
+                            add.title + (ridesAlong(add, mode) ? " [with: \((add.addon?.flags ?? []).joined(separator: " "))]" : " [after]") + (add.forPAL ? " PAL" : "")
+                        }.joined(separator: " | ").nilIfEmpty ?? "none"))
+                    }
+                    chosen[cam.id] = nil
                     lines.append("      known problems: " + (offered.filter { problem($0) != nil }.map { rowName($0) }.joined(separator: " | ").nilIfEmpty ?? "none")
                                  + "   only-main note on: " + (offered.filter { onlyMainWorks($0) != nil }.map { rowName($0) }.joined(separator: " | ").nilIfEmpty ?? "none"))
                 }
@@ -2908,6 +3266,12 @@ enum Theme {
 }
 
 /// Where step 3's mode box sits in the window, so its list can open right under it, above everything else.
+/// Where step 3's add-ons box is, for the list that opens from it.
+struct AddOnBoxKey: PreferenceKey {
+    static let defaultValue: Anchor<CGRect>? = nil
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = value ?? nextValue() }
+}
+
 struct ModeBoxKey: PreferenceKey {
     static var defaultValue: Anchor<CGRect>? = nil
     static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = value ?? nextValue() }
@@ -3129,6 +3493,19 @@ struct ContentView: View {
                 }
             }
         }
+        .overlayPreferenceValue(AddOnBoxKey.self) { box in
+            GeometryReader { g in
+                if m.addOnMenu, let box {
+                    let r = g[box]
+                    let height = min(addOnListHeight, g.size.height - 24)
+                    let top = max(12, min(r.maxY + 4, g.size.height - height - 12))
+                    ZStack(alignment: .topLeading) {
+                        Color.clear.contentShape(Rectangle()).onTapGesture { m.addOnMenu = false }
+                        addOnList.frame(width: r.width, height: height).offset(x: r.minX, y: top)
+                    }
+                }
+            }
+        }
         .overlay { if let p = m.prompt { promptOverlay(p) } }
         .overlay { if let r = m.report { reportOverlay(r) } }
         .overlay { if m.updatesCard { updatesOverlay } }
@@ -3159,7 +3536,7 @@ struct ContentView: View {
                 HStack(alignment: .top, spacing: 11) {
                     Group {
                         switch p.kind {
-                        case .checking: ProgressView().controlSize(.small)
+                        case .checking, .adding: ProgressView().controlSize(.small)
                         case .done: Image(systemName: p.title.hasPrefix("Done") ? "checkmark.circle" : "exclamationmark.circle")
                                 .foregroundStyle(p.title.hasPrefix("Done") ? Theme.accent : Theme.bad)
                         case .advice: Image(systemName: "exclamationmark.circle").foregroundStyle(Theme.bad)
@@ -3173,7 +3550,17 @@ struct ContentView: View {
                         Text(p.detail).font(.system(size: 12)).foregroundStyle(Theme.dim).fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                if p.kind == .checking {
+                if p.kind == .adding {
+                    if !p.lines.isEmpty {
+                        VStack(alignment: .leading, spacing: 7) {
+                            ForEach(Array(p.lines.enumerated()), id: \.offset) { _, line in
+                                PromptRow(mark: .waiting, text: line, tone: Theme.text)
+                            }
+                        }
+                        .padding(.leading, 35)
+                    }
+                    HStack { Spacer(); Button("Stop adding") { m.stopAdding() }.buttonStyle(PillButton()) }
+                } else if p.kind == .checking {
                     EmptyView()
                 } else if p.kind == .done {
                     VStack(alignment: .leading, spacing: 7) {
@@ -3426,9 +3813,16 @@ struct ContentView: View {
         let what = m.sentenceName(m.mode)
         switch action {
         case .apply:
+            if let adding = m.addingName {
+                return ("lock", "Add \(adding)?", "It goes on as a run of its own, and macOS asks for your password again.", [], "Continue")
+            }
+            let on = m.chosenAddOns
+            let riders = on.filter { m.ridesAlong($0, m.mode) }.map(\.title), after = on.filter { !m.ridesAlong($0, m.mode) }.map(\.title)
             return ("bolt", "Apply \(what) to the \(name)?", "Writes to the camera's memory, not its firmware. A battery pull undoes it.",
-                    [(true, "Check passed — camera is READY"),
-                     (false, "Keep the camera in Stills mode until the app says it's done."),
+                    [(true, "Check passed — camera is READY")]
+                    + (riders.isEmpty ? [] : [(false, "With it: \(Model.list(riders)).")])
+                    + (after.isEmpty ? [] : [(false, "Right after it: \(Model.list(after)).")])
+                    + [(false, "Keep the camera in Stills mode until the app says it's done."),
                      (false, (m.camera.id == "zve1" ? "Menu: XAVC HS 4K or XAVC S 4K at 24p, Proxy Recording off."
                                                     : "Menu: 4K at 24p, Proxy Recording off.")
                              + (m.advice(m.mode).map { " " + $0 + "." } ?? "")),
@@ -3764,10 +4158,16 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     modeBox.disabled(!idle)
                     modeSummary
+                    if !m.addOns.isEmpty {
+                        addOnBox.disabled(!idle || m.practicing)
+                        if let why = m.addOnProblem {
+                            Text(why).font(.system(size: 12)).foregroundStyle(Theme.bad).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                     if m.scanning == m.camera.id {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small).scaleEffect(0.65).frame(width: 12, height: 12)
-                            Text("Reading this kit's other modes. No camera needed, about a quarter of a minute.")
+                            Text("Reading this kit's other modes. No camera needed, about a minute.")
                                 .font(.system(size: 12)).foregroundStyle(Theme.faint)
                         }
                     } else if m.heldBack > 0 {
@@ -3824,7 +4224,7 @@ struct ContentView: View {
     var modeBox: some View {
         let md = m.mode
         let many = m.offered.count > 1
-        return Button { if many { m.modeMenu.toggle() } } label: {
+        return Button { if many { m.addOnMenu = false; m.modeMenu.toggle() } } label: {
             HStack(spacing: 8) {
                 Text(m.rowName(md)).font(.system(size: 13)).foregroundStyle(Theme.text).lineLimit(1)
                 Spacer(minLength: 8)
@@ -3844,6 +4244,84 @@ struct ContentView: View {
         .anchorPreference(key: ModeBoxKey.self, value: .bounds) { $0 }
         .help(md.says.isEmpty ? "The mode Apply will write" : "From the kit: " + md.says)
         .accessibilityLabel("Mode: \(m.rowName(md))")
+    }
+
+    /// Under the mode: the add-ons ticked for it. Opens the list of the add-ons the kit offers.
+    var addOnBox: some View {
+        let on = m.chosenAddOns
+        let all = m.addOns
+        return Button { m.modeMenu = false; m.addOnMenu.toggle() } label: {
+            HStack(spacing: 8) {
+                Text("Add-ons").font(.system(size: 13)).foregroundStyle(Theme.dim)
+                Text(on.isEmpty ? "None" : (on.count == 1 ? on[0].title : "\(on[0].title) + \(on.count - 1) more"))
+                    .font(.system(size: 13)).foregroundStyle(on.isEmpty ? Theme.faint : Theme.text).lineLimit(1)
+                Spacer(minLength: 8)
+                if m.practicing {
+                    ProgressView().controlSize(.small).scaleEffect(0.6).frame(width: 12, height: 12)
+                } else {
+                    Text(all.count == 1 ? "1 in this kit" : "\(all.count) in this kit").font(.system(size: 12)).foregroundStyle(Theme.faint).lineLimit(1)
+                }
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: 10, weight: .medium)).foregroundStyle(Theme.faint)
+            }
+            .padding(.horizontal, 12).frame(height: 34)
+            .background(Theme.raised, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(m.addOnMenu ? Theme.accent.opacity(0.6) : Theme.line, lineWidth: 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .anchorPreference(key: AddOnBoxKey.self, value: .bounds) { $0 }
+        .help("Optional extras from the kit that go on together with the open-gate mode")
+        .accessibilityLabel("Add-ons: " + (on.isEmpty ? "none" : Model.list(on.map(\.title))))
+    }
+
+    var addOnListHeight: CGFloat { CGFloat(m.addOns.count) * 46 + 70 }
+
+    /// The add-ons the kit offers for the picked mode, each with a tick box: how it goes on, and what the kit says of it.
+    var addOnList: some View {
+        let md = m.mode
+        let on = Set(m.chosenAddOns.map(\.id))
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 6) {
+                    Text("Add-ons").font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.text)
+                    Text("Optional. Read from the kit.").font(.system(size: 12)).foregroundStyle(Theme.faint)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 8).frame(height: 28)
+                ForEach(m.addOns) { add in
+                    Button { m.toggleAddOn(add) } label: {
+                        HStack(alignment: .center, spacing: 0) {
+                            Image(systemName: on.contains(add.id) ? "checkmark.square.fill" : "square")
+                                .font(.system(size: 14)).foregroundStyle(on.contains(add.id) ? Theme.accent : Theme.dim).frame(width: 28)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(add.title).font(.system(size: 13)).foregroundStyle(Theme.text).lineLimit(1)
+                                Text(m.ridesAlong(add, md) ? "Goes on with this Apply" : "Goes on right after this Apply")
+                                    .font(.system(size: 12)).foregroundStyle(Theme.faint).lineLimit(1)
+                            }
+                            Spacer(minLength: 8)
+                            Text(add.forPAL ? "PAL cameras" : (m.notRunYet(add) ? "Not run yet" : (add.addedDate.map { "Added " + Self.day($0) } ?? "")))
+                                .font(.system(size: 12)).foregroundStyle(add.forPAL || m.notRunYet(add) ? Theme.warn : Theme.faint).lineLimit(1)
+                        }
+                        .padding(.horizontal, 8).frame(height: 44)
+                        .background(m.hoverAddOn == add.id ? Color.white.opacity(0.06) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .frame(height: 46)
+                    .help(add.says.isEmpty ? add.title : "From the kit: " + add.says)
+                    .onHover { inside in
+                        if inside { m.hoverAddOn = add.id } else if m.hoverAddOn == add.id { m.hoverAddOn = nil }
+                    }
+                }
+                Text("The kit decides what goes together. If it refuses an add-on, nothing is written for it.")
+                    .font(.system(size: 11.5)).foregroundStyle(Theme.faint).fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 8).padding(.top, 6)
+            }
+            .padding(4)
+        }
+        .background(Theme.raised, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.white.opacity(0.14), lineWidth: 1))
+        .shadow(color: .black.opacity(0.35), radius: 12, y: 6)
     }
 
     /// Under the box: the file's size drawn next to stock 4K, and what to know about the mode in a few quiet lines.

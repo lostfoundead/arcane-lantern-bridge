@@ -19,6 +19,7 @@ You pick your camera, follow four steps, and the app runs the kit for you: it ch
 
 - **Four steps, top to bottom.** Confirm the firmware version, get the camera ready, choose a mode, run.
 - **The kit's own modes.** Step 3 lists the modes the kit offers, read from the kit itself, under the day each was added. New modes show up after a kit update, with no new version of the app. A mode the kit's author has not run on a camera says so, and a mode for cameras set to PAL is labelled. A kit its author has not tried on the camera at all says so at the top of that camera's page.
+- **Add-ons (version 0.5.0, a pre-release).** Where a kit has extras that go on together with an open-gate mode (noise reduction off, a De-Squeeze Display menu, a faster RAW burst on the ZV-E1), step 3 has an **Add-ons** list with a tick box for each. The list is read from the kit, so new add-ons arrive with a kit update. **Not yet run on a camera through this app** (see [Add-ons](#add-ons)).
 - **Check before Apply.** Apply stays locked until the kit's read-only Check says the camera is READY.
 - **Sees the cable.** The app shows whether the camera is connected as a USB drive, and prompts you whenever the cable has to come out and go back in. A step is only ticked when the Mac has seen it happen.
 - **Reports for the kit's author.** **Send a report** saves one file (the app's log and the kit's own records) and opens the kit's issues page with a summary ready to paste. The app sends nothing itself.
@@ -36,9 +37,9 @@ You pick your camera, follow four steps, and the app runs the kit for you: it ch
 | --- | --- | --- |
 | ![The mode list](docs/modes.png) | ![The stopped card](docs/stopped.png) | ![The report card](docs/report.png) |
 
-| Check for updates |
-| --- |
-| ![The updates card](docs/updates.png) |
+| Check for updates | Add-ons (0.5.0, a pre-release) |
+| --- | --- |
+| ![The updates card](docs/updates.png) | ![The add-ons list](docs/addons.png) |
 
 ## Cameras
 
@@ -108,6 +109,20 @@ The app answers two of the kit's questions for you: the firmware version you typ
 
 If anything fails, the current kit stays and the app says why. After an update, Apply locks again until a fresh Check says READY.
 
+### Add-ons
+
+*In version 0.5.0, which is a pre-release: the app's **Update the app** button does not offer it, and the download link at the top still gives 0.4.0. Get it from the [releases page](https://github.com/lostfoundead/arcane-lantern-bridge/releases) if you want to try it. Nobody has run an add-on on a camera through this app yet.*
+
+A camera holds one open-gate mode at a time. Some kits also ship extras that go on together with it. The app reads them from the kit:
+
+- **What counts as an add-on.** A mode that is not an open-gate mode itself and that the kit's author describes as going with one: "works standalone or together with open gate", "independent of the open-gate states", "apply an open-gate state first". It is listed under the author's own name for it (from the kit's `desktop/kit_options.json`). Any other new mode simply shows up in the mode list as before.
+- **With the Apply.** Where the kit's apply script has options for an add-on (noise reduction off: `--nr-off`), the add-on rides along in the open-gate mode's own Apply, in the same USB session. An add-on is only offered this way for a mode whose practice run passed with those options, and before the Apply the app runs the kit's practice run of exactly what it is about to send. If the kit refuses the combination, nothing is sent.
+- **Right after the Apply.** An add-on without such options (the De-Squeeze Display menu, the RAW burst) is a run of its own: the kit's own command for it, started once the camera has come back on USB. If the kit stops it, the open-gate mode stays applied and the done card says what was not added.
+- **Going back.** Put back undoes the open-gate mode only. A 10-second battery pull clears everything, add-ons included.
+- An add-on can still be picked as a mode by itself in the list. It is never the mode selected by default.
+
+What the kits' authors report for the ZV-E1 add-ons: the De-Squeeze Display menu and the RAW burst have each been run on an NTSC ZV-E1 on top of open gate; noise reduction off was added on 2 December 2026 with no such report yet.
+
 ### Updates
 
 **Check for updates** looks at three things on GitHub. It sends nothing but the names of the repositories it asks about.
@@ -120,7 +135,7 @@ What this cannot do: when the kits' author changes how kits are built in a way t
 
 ### Modes
 
-Every kit ships one Mac launcher per mode in its `macos` folder. After a download or an update the app reads them (`kit_modes.py`, about a quarter of a minute, no camera):
+Every kit ships one Mac launcher per mode in its `macos` folder. After a download or an update the app reads them (`kit_modes.py`, up to a minute, no camera):
 
 - Only launchers of the plain kind are offered: one line that hands a command to the kit's own apply script. Kits may put a few lines around it that set the kit's version, name the Terminal window, print plain text or pass the exit status on; those are read too, in whatever order (the A7R V, A9 III, ZV-E10 II and newer FX2 kits each do it a little differently). A launcher with its own logic is left out.
 - Each mode's own practice run (`--dry-run`) has to pass before the mode is listed.
