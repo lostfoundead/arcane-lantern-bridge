@@ -19,7 +19,7 @@ You pick your camera, follow four steps, and the app runs the kit for you: it ch
 
 - **Four steps, top to bottom.** Confirm the firmware version, get the camera ready, choose a mode, run.
 - **The kit's own modes.** Step 3 lists the modes the kit offers, read from the kit itself, under the day each was added. New modes show up after a kit update, with no new version of the app. A mode the kit's author has not run on a camera says so, and a mode for cameras set to PAL is labelled. A kit its author has not tried on the camera at all says so at the top of that camera's page.
-- **Add-ons (version 0.5.0, a pre-release).** Where a kit has extras that go on together with an open-gate mode (noise reduction off, a De-Squeeze Display menu, a faster RAW burst on the ZV-E1), step 3 has an **Add-ons** list with a tick box for each. The list is read from the kit, so new add-ons arrive with a kit update. **Not yet run on a camera through this app** (see [Add-ons](#add-ons)).
+- **Add-ons (new in 0.5.0).** Where a kit has extras that go on together with an open-gate mode (noise reduction off, a De-Squeeze Display menu, a faster RAW burst on the ZV-E1), step 3 has an **Add-ons** list with a tick box for each. The list is read from the kit, so new add-ons arrive with a kit update. **Not yet run on a camera through this app** (see [Add-ons](#add-ons)).
 - **Check before Apply.** Apply stays locked until the kit's read-only Check says the camera is READY.
 - **Sees the cable.** The app shows whether the camera is connected as a USB drive, and prompts you whenever the cable has to come out and go back in. A step is only ticked when the Mac has seen it happen.
 - **Reports for the kit's author.** **Send a report** saves one file (the app's log and the kit's own records) and opens the kit's issues page with a summary ready to paste. The app sends nothing itself.
@@ -37,7 +37,7 @@ You pick your camera, follow four steps, and the app runs the kit for you: it ch
 | --- | --- | --- |
 | ![The mode list](docs/modes.png) | ![The stopped card](docs/stopped.png) | ![The report card](docs/report.png) |
 
-| Check for updates | Add-ons (0.5.0, a pre-release) |
+| Check for updates | Add-ons |
 | --- | --- |
 | ![The updates card](docs/updates.png) | ![The add-ons list](docs/addons.png) |
 
@@ -111,7 +111,7 @@ If anything fails, the current kit stays and the app says why. After an update, 
 
 ### Add-ons
 
-*In version 0.5.0, which is a pre-release: the app's **Update the app** button does not offer it, and the download link at the top still gives 0.4.0. Get it from the [releases page](https://github.com/lostfoundead/arcane-lantern-bridge/releases) if you want to try it. Nobody has run an add-on on a camera through this app yet.*
+*New in version 0.5.0. Nobody has run an add-on on a camera through this app yet: try one on a day when a battery pull costs you nothing, and send a report either way.*
 
 A camera holds one open-gate mode at a time. Some kits also ship extras that go on together with it. The app reads them from the kit:
 

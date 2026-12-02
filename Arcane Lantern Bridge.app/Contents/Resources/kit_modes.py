@@ -24,13 +24,15 @@ Anything else (a launcher with its own logic, one that goes through the read-onl
 mode this records the kit author's own one-line description, the date the launcher was added (from the kit's history),
 its matching put back when the kit names one, and whether the mode's own practice run (--dry-run, no camera) passes.
 A launcher whose comments say "UNTESTED ON A <camera>" is a mode that has not run on a camera; when the main launcher
-says so, the list as a whole is marked untested. Nothing here talks to a camera, and the launchers themselves are only
+says so, the list as a whole is marked untested. A mode the kit describes as going on together with an open-gate mode
+is marked as an add-on (see tell_addon in main), with the kit author's own name for it. Nothing here talks to a camera, and the launchers themselves are only
 read, never run.
 
 --list prints the modes without practice runs or writing a file (for looking at a kit by hand).
 """
 import argparse
 import ast
+import concurrent.futures
 import hashlib
 import json
 import os
@@ -39,7 +41,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-SCANNER = 5                                     # raise when what is written changes: the app then scans again
+SCANNER = 6                                     # raise when what is written changes: the app then scans again
 EXEC = re.compile(r'^exec\s+"\$PWD/run\.sh"\s+(.*?)\s*"\$@"$')
 RUN = re.compile(r'^"\$PWD/run\.sh"\s+(.*?)\s*"\$@"$')
 CD = 'cd "$(dirname "$0")" || exit 1'
@@ -59,18 +61,25 @@ PUT_BACK_WITH = re.compile(r"Put back with ([a-z0-9_]+)")
 TOGGLES = ("--no-screen", "--no-meta")          # the two options the app's More menu switches
 NOISE = {"open", "gate", "apply", "putback", "test"}
 PLAN = re.compile(r"^\s*\d+\.\s+(\S+)\s.*\(library ([0-9a-f]{8,})\.\.\.\)\s*$", re.M)
+STEP = re.compile(r"^\s*\d+\.\s+\S+", re.M)
+# An add-on: a mode the kit's author describes as going on together with an open-gate mode.
+GOES_WITH = re.compile(r"together with open gate|independent of the open-gate states?|apply an open-gate state first", re.I)
+OPTION_NAMED = re.compile(r"use (?:that launcher's|the) (--[a-z0-9][a-z0-9-]*) option", re.I)
+OPTION = re.compile(r'add_argument\(\s*"(--[a-z0-9][a-z0-9-]*)"')
+NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 +×.,:()/-]{2,59}$")
 
 
 def launcher(path):
-    """(description, [command, option, ...], untested) for a launcher of the plain kind, else None.
-    untested: its comments say the kit's author has not tried it on the camera."""
-    said, code, untested = "", [], False
+    """(description, [command, option, ...], untested, notes) for a launcher of the plain kind, else None.
+    untested: its comments say the kit's author has not tried it on the camera. notes: all of its comments."""
+    said, code, untested, notes = "", [], False, []
     for line in path.read_text(encoding="utf8", errors="replace").splitlines():
         line = line.strip()
         if line.startswith("#!") or not line:
             continue
         if line.startswith("#"):
             untested = untested or bool(UNTESTED.search(line))
+            notes.append(line.lstrip("#").strip())
             if not said and not code:
                 said = line.lstrip("#").strip()
             continue
@@ -94,7 +103,7 @@ def launcher(path):
     words = m.group(1).split()
     if len(words) < 2 or words[0] != "apply" or not WORD.match(words[1]) or not all(FLAG.match(w) for w in words[2:]):
         return None
-    return CAMERA.sub("", said), words[1:], untested
+    return CAMERA.sub("", said), words[1:], untested, " ".join(notes)
 
 
 def tokens(name):
@@ -188,6 +197,25 @@ def practice(python, script, words):
         return False, str(exc)
 
 
+def kit_names(kit):
+    """The kit author's own names for the kit's actions, by command and options: {("nr-off",): (name, text)}. They are
+    in desktop/kit_options.json, the list the kit's own window shows. The app's copy of a kit holds the macos and
+    windows folders only, so the file is read from the kit's history. Empty when the kit has none."""
+    try:
+        text = subprocess.run(["/usr/bin/git", "-C", str(kit), "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=20",
+                               "show", "HEAD:desktop/kit_options.json"], capture_output=True, text=True, timeout=40,
+                              env=dict(os.environ, GIT_TERMINAL_PROMPT="0")).stdout
+        actions = json.loads(text).get("actions", [])
+    except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
+        return {}
+    names = {}
+    for action in actions if isinstance(actions, list) else []:
+        if (isinstance(action, dict) and isinstance(action.get("args"), list) and all(isinstance(w, str) for w in action["args"])
+                and isinstance(action.get("name"), str)):
+            names[tuple(action["args"])] = (action["name"].strip(), action["text"] if isinstance(action.get("text"), str) else "")
+    return names
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--kit", required=True)
@@ -200,12 +228,15 @@ def main():
     kit = Path(a.kit)
     script = kit / "windows" / "tools" / "camera_tests" / "CT6_memory_read_check" / ("%s_apply.py" % a.prefix)
     script_text = script.read_text(encoding="utf8", errors="replace") if script.is_file() else ""
-    found, untested = {}, {}
+    found, untested, notes = {}, {}, {}
     for path in sorted((kit / "macos").glob("*.command")):
         got = launcher(path)
         if got:
             found[path.stem] = got[:2]
             untested[path.stem] = got[2]
+            notes[path.stem] = got[3]
+    names = kit_names(kit)
+    options = set(OPTION.findall(script_text))
 
     backs = {n: w for n, (_s, w) in found.items() if "putback" in n or "putback" in w[0]}
     applies = {n: v for n, v in found.items() if n not in backs and not n.endswith("_check") and not v[1][0].endswith("-check")}
@@ -243,12 +274,37 @@ def main():
             "notRun": bool(NOT_RUN.search(said)) or untested[name],
             # A mode for cameras set to PAL: its launcher is named so, takes --pal, or says so.
             "region": "pal" if (any(re.match(r"^pal\d*$", t) for t in name.split("_")) or "--pal" in words
-                                or re.search(r"\bset to PAL\b|\bPAL only\b", said, re.I)) else None,
+                                or re.search(r"\bset to PAL\b|\bPAL only\b", said, re.I)
+                                or re.search(r"^[^:]*\bPAL cameras?\b[^:]*:", said)) else None,
             "hint": "Use a V60 or V90 card" if ("300mbps" in name or "--rate300" in words) else None,
             "added": added(kit, name),
             "putback": {"id": back, "command": backs[back][0], "flags": backs[back][1:]} if back else None,
-            "toggles": sorted(toggles), "closing": False, "ok": True, "why": None, "fingerprint": None,
+            "toggles": sorted(toggles), "closing": False, "ok": True, "why": None, "fingerprint": None, "addon": None,
         })
+        # What the kit says about this mode, in all the places it says it: for telling an add-on (below).
+        named = names.get(tuple(words))
+        modes[-1]["_text"] = notes[name] + " " + (named[1] if named else "")
+        modes[-1]["_name"] = named[0] if named and NAME.match(named[0]) else None
+
+    # An add-on is a mode that is not an open-gate mode itself and that the kit describes as going on with one
+    # ("works standalone or together with open gate", "independent of the open-gate states", "apply an open-gate state
+    # first"). It takes the kit author's own name for it. Where the apply script has an option for it (the launcher
+    # names one, or the option is called like the mode's command), the add-on can ride along in an open-gate mode's own
+    # Apply: flags. Otherwise it is a run of its own, right after.
+    def tell_addon(m, more="", same_command=False):
+        if m["addon"] or m["openGate"] or not (same_command or GOES_WITH.search(m["_text"] + " " + more)):
+            return
+        said_option = OPTION_NAMED.search(m["_text"])
+        own = "--" + m["command"]
+        if said_option and said_option.group(1) in options:
+            flags = [said_option.group(1)]
+        elif own in options:
+            flags = [own] + [f for f in m["flags"] if f != own]
+        else:
+            flags = []
+        m["addon"] = {"flags": flags if all(f in options for f in flags) else [], "with": []}
+        if m["_name"]:
+            m["title"] = m["_name"]
 
     # The kit as a whole has not been tried on the camera: its main launcher says so.
     kit_untested = bool(untested.get(main_name))
@@ -257,8 +313,11 @@ def main():
         if kit_untested:
             print("The kit's author says it is untested on this camera.")
         for m in modes:
-            print("%-40s %-28s %s%s%s  %s" % (m["id"], " ".join([m["command"]] + m["flags"]), (m["added"] or "no date")[:10],
-                                              "  NOT RUN" if m["notRun"] else "", "  PAL" if m["region"] else "", m["title"]))
+            tell_addon(m)
+            print("%-40s %-28s %s%s%s%s  %s" % (m["id"], " ".join([m["command"]] + m["flags"]), (m["added"] or "no date")[:10],
+                                                "  NOT RUN" if m["notRun"] else "", "  PAL" if m["region"] else "",
+                                                ("  ADD-ON" + (" (" + " ".join(m["addon"]["flags"]) + ")" if m["addon"]["flags"] else " (own run)"))
+                                                if m["addon"] else "", m["title"]))
         return
 
     if a.python:
@@ -273,6 +332,9 @@ def main():
             if ok and m["closing"]:
                 ok, out = practice(a.python, script, words + ["--no-movie-session"])
             m["ok"] = ok
+            m["_steps"] = len(STEP.findall(out)) if ok else 0
+            if ok:
+                tell_addon(m, out)
             if not ok:
                 last = [ln.strip() for ln in out.splitlines() if ln.strip()]
                 m["why"] = (last[-1] if last else "no output")[:200]
@@ -281,6 +343,39 @@ def main():
                 if not back_ok:
                     m["putback"] = None
             print("%s %s: practice run %s" % ("ok  " if ok else "FAIL", m["id"], "passed" if ok else "did not pass (%s)" % m["why"]), flush=True)
+
+        # Another launcher of an add-on's own command (the same thing with more options) is an add-on too.
+        commands = {m["command"] for m in modes if m["addon"]}
+        for m in modes:
+            if m["ok"] and m["command"] in commands:
+                tell_addon(m, same_command=True)
+
+        # An add-on with options rides along with an open-gate mode only where the kit's own practice run of exactly
+        # that command passes, and its plan has more steps than the mode alone. One practice run per pair.
+        pairs = [(add, m) for add in modes if add["addon"] and add["addon"]["flags"] and add["ok"]
+                 for m in modes if m["openGate"] and m["ok"] and not m["addon"]]
+
+        def rides(pair):
+            add, m = pair
+            words = [m["command"]] + m["flags"] + [f for f in add["addon"]["flags"] if f not in m["flags"]]
+            if m["closing"] or (m["main"] and session):
+                words.append("--no-movie-session")
+            ok, out = practice(a.python, script, words)
+            return ok and len(STEP.findall(out)) > m["_steps"]
+
+        if pairs:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+                for (add, m), ok in zip(pairs, pool.map(rides, pairs)):
+                    if ok:
+                        add["addon"]["with"].append(m["id"])
+        for add in modes:
+            if add["addon"]:
+                print("add-on %s: %s" % (add["id"], ("rides along with %d of the open-gate modes (%s)" % (len(add["addon"]["with"]), " ".join(add["addon"]["flags"])))
+                                         if add["addon"]["with"] else "a run of its own, right after"), flush=True)
+
+    for m in modes:
+        for key in ("_text", "_name", "_steps"):
+            m.pop(key, None)
 
     try:
         head = subprocess.run(["/usr/bin/git", "-C", str(kit), "rev-parse", "HEAD"], capture_output=True, text=True, timeout=30).stdout.strip()
