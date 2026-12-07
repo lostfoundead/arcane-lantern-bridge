@@ -58,15 +58,32 @@ def firmware_of(tree):
     return None
 
 
+def prompts(node):
+    """The texts a prompt can be: a plain string is one text. A plain string with one %s that is filled from a choice
+    of two plain strings ("Type YES to %s: " % ("run the read-only check" if ... else "write to the camera's memory"))
+    is two. Anything else is ["?"]: it cannot be read ahead of time. (The same function is in kit_modes.py.)"""
+    def plain(n):
+        return n.value if isinstance(n, ast.Constant) and isinstance(n.value, str) else None
+    if node is not None and plain(node) is not None:
+        return [plain(node)]
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod) and plain(node.left) is not None:
+        fill = node.right.elts[0] if isinstance(node.right, ast.Tuple) and len(node.right.elts) == 1 else node.right
+        if isinstance(fill, ast.IfExp) and plain(fill.body) is not None and plain(fill.orelse) is not None:
+            left = plain(node.left)
+            if left.count("%") == 1 and left.count("%s") == 1:
+                return [left.replace("%s", plain(fill.body)), left.replace("%s", plain(fill.orelse))]
+    return ["?"]
+
+
 def questions(tree):
-    """Every input(...) call in source order, as its prompt text ("?" when the prompt is not a plain string)."""
+    """Every text an input(...) prompt can be, in source order ("?" where it cannot be read ahead of time: prompts).
+    The app answers YES itself only to a text that says it is the write (write_yes); any other text, a second wording
+    of the same prompt included, is shown to the user."""
     found = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "input":
-            prompt = node.args[0] if node.args else None
-            text = prompt.value if isinstance(prompt, ast.Constant) and isinstance(prompt.value, str) else "?"
-            found.append((node.lineno, node.col_offset, text))
-    return [text for _line, _col, text in sorted(found)]
+            found.append((node.lineno, node.col_offset, prompts(node.args[0] if node.args else None)))
+    return [text for _line, _col, texts in sorted(found, key=lambda f: f[:2]) for text in texts]
 
 
 def write_yes(question):

@@ -41,7 +41,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-SCANNER = 6                                     # raise when what is written changes: the app then scans again
+SCANNER = 7                                     # raise when what is written changes: the app then scans again
 EXEC = re.compile(r'^exec\s+"\$PWD/run\.sh"\s+(.*?)\s*"\$@"$')
 RUN = re.compile(r'^"\$PWD/run\.sh"\s+(.*?)\s*"\$@"$')
 CD = 'cd "$(dirname "$0")" || exit 1'
@@ -50,6 +50,11 @@ VERSION = re.compile(r'^VERSION="[0-9A-Za-z.]{1,12}"$')
 SAYS = r'"(?:[^"`\\$]|\$VERSION)*"'
 WINDOW_TITLE = re.compile(r"^printf '\\033\]0;%s\\007' " + SAYS + "$")
 ECHO = re.compile("^echo " + SAYS + "$")
+# A launcher may also name itself and the kit's version for the kit's own run.sh, which prints them when its window
+# closes. The app runs the kit's script itself and does not set them: so not when a script of the kit reads them.
+EXPORT = re.compile("^export KIT_LAUNCHER=" + SAYS + " KIT_VERSION=" + SAYS + "$")
+READS_EXPORT = re.compile(r"""(?:environ|getenv)[^\n]{0,40}["']KIT_(?:LAUNCHER|VERSION)["']""")
+LICENCE = re.compile(r"^SPDX-License-Identifier:")
 UNTESTED = re.compile(r"\bUNTESTED ON AN? \S")
 WORD = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 FLAG = re.compile(r"^--[a-z0-9][a-z0-9-]*$")
@@ -69,15 +74,30 @@ OPTION = re.compile(r'add_argument\(\s*"(--[a-z0-9][a-z0-9-]*)"')
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 +×.,:()/-]{2,59}$")
 
 
-def launcher(path):
+def reads_launcher_name(kit):
+    """True when a script of the kit reads what a launcher exports for run.sh (KIT_LAUNCHER, KIT_VERSION) from the
+    environment. Then the launcher's run and the app's own run of the same script would not be the same thing."""
+    for path in sorted((Path(kit) / "windows" / "tools").rglob("*.py")):
+        try:
+            if READS_EXPORT.search(path.read_text(encoding="utf8", errors="replace")):
+                return True
+        except OSError:
+            return True
+    return False
+
+
+def launcher(path, env_read=False):
     """(description, [command, option, ...], untested, notes) for a launcher of the plain kind, else None.
-    untested: its comments say the kit's author has not tried it on the camera. notes: all of its comments."""
+    untested: its comments say the kit's author has not tried it on the camera. notes: all of its comments.
+    env_read: a script of the kit reads what launchers export (reads_launcher_name), so one that exports is not plain."""
     said, code, untested, notes = "", [], False, []
     for line in path.read_text(encoding="utf8", errors="replace").splitlines():
         line = line.strip()
         if line.startswith("#!") or not line:
             continue
         if line.startswith("#"):
+            if LICENCE.match(line.lstrip("#").strip()):     # the licence line some kits put first: not what the launcher does
+                continue
             untested = untested or bool(UNTESTED.search(line))
             notes.append(line.lstrip("#").strip())
             if not said and not code:
@@ -85,12 +105,17 @@ def launcher(path):
             continue
         code.append(line)
     # Exactly one line that goes to the launcher's folder, then exactly one that runs the kit. Before the run line only
-    # lines that set the version or print plain text; after it (when it is not an exec) only the exit status passed on.
+    # lines that set the version, print plain text, or (once) name the launcher for run.sh; after it (when it is not an
+    # exec) only the exit status passed on.
     runs = [i for i, line in enumerate(code) if EXEC.match(line) or RUN.match(line)]
     if len(runs) != 1 or code.count(CD) != 1 or code.index(CD) > runs[0]:
         return None
     at = runs[0]
-    if not all(line == CD or VERSION.match(line) or WINDOW_TITLE.match(line) or ECHO.match(line) for line in code[:at]):
+    exports = sum(1 for line in code[:at] if EXPORT.match(line))
+    if exports > 1 or (exports and env_read):
+        return None
+    if not all(line == CD or VERSION.match(line) or WINDOW_TITLE.match(line) or ECHO.match(line) or EXPORT.match(line)
+               for line in code[:at]):
         return None
     m = EXEC.match(code[at])
     if m:
@@ -162,8 +187,25 @@ def added(kit, name):
     return out[-1] if out else None
 
 
+def prompts(node):
+    """The texts a prompt can be: a plain string is one text. A plain string with one %s that is filled from a choice
+    of two plain strings ("Type YES to %s: " % ("run the read-only check" if ... else "write to the camera's memory"))
+    is two. Anything else is ["?"]: it cannot be read ahead of time. (The same function is in kit_check.py.)"""
+    def plain(n):
+        return n.value if isinstance(n, ast.Constant) and isinstance(n.value, str) else None
+    if node is not None and plain(node) is not None:
+        return [plain(node)]
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod) and plain(node.left) is not None:
+        fill = node.right.elts[0] if isinstance(node.right, ast.Tuple) and len(node.right.elts) == 1 else node.right
+        if isinstance(fill, ast.IfExp) and plain(fill.body) is not None and plain(fill.orelse) is not None:
+            left = plain(node.left)
+            if left.count("%") == 1 and left.count("%s") == 1:
+                return [left.replace("%s", plain(fill.body)), left.replace("%s", plain(fill.orelse))]
+    return ["?"]
+
+
 def questions(path):
-    """Every input(...) prompt in the script, in source order ("?" when the prompt is not a plain string)."""
+    """Every text an input(...) prompt in the script can be, in source order ("?" where it cannot be read: prompts)."""
     try:
         tree = ast.parse(path.read_text(encoding="utf8", errors="replace"))
     except (OSError, SyntaxError):
@@ -171,10 +213,8 @@ def questions(path):
     found = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "input":
-            prompt = node.args[0] if node.args else None
-            text = prompt.value if isinstance(prompt, ast.Constant) and isinstance(prompt.value, str) else "?"
-            found.append((node.lineno, node.col_offset, text))
-    return [text for _line, _col, text in sorted(found)]
+            found.append((node.lineno, node.col_offset, prompts(node.args[0] if node.args else None)))
+    return [text for _line, _col, texts in sorted(found, key=lambda f: f[:2]) for text in texts]
 
 
 def fingerprint(plan):
@@ -229,8 +269,9 @@ def main():
     script = kit / "windows" / "tools" / "camera_tests" / "CT6_memory_read_check" / ("%s_apply.py" % a.prefix)
     script_text = script.read_text(encoding="utf8", errors="replace") if script.is_file() else ""
     found, untested, notes = {}, {}, {}
+    env_read = reads_launcher_name(kit)
     for path in sorted((kit / "macos").glob("*.command")):
-        got = launcher(path)
+        got = launcher(path, env_read)
         if got:
             found[path.stem] = got[:2]
             untested[path.stem] = got[2]

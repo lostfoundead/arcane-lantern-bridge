@@ -137,7 +137,8 @@ What this cannot do: when the kits' author changes how kits are built in a way t
 
 Every kit ships one Mac launcher per mode in its `macos` folder. After a download or an update the app reads them (`kit_modes.py`, up to a minute, no camera):
 
-- Only launchers of the plain kind are offered: one line that hands a command to the kit's own apply script. Kits may put a few lines around it that set the kit's version, name the Terminal window, print plain text or pass the exit status on; those are read too, in whatever order (the A7R V, A9 III, ZV-E10 II and newer FX2 kits each do it a little differently). A launcher with its own logic is left out.
+- Only launchers of the plain kind are offered: one line that hands a command to the kit's own apply script. Kits may put a few lines around it that set the kit's version, name the Terminal window, print plain text or pass the exit status on; those are read too, in whatever order (the A7R V, A9 III, ZV-E10 II and newer FX2 kits each do it a little differently). So is the line the A7S III kit of 6 December 2026 added, which names the launcher for the kit's own closing message (read from version 0.5.1 on, and only while no script of the kit reads that name). A launcher with its own logic is left out.
+- A launcher that hands the apply script an option and no command (the Big 6 Home Screen launchers of the A7S III and A7R V kits, `--big6-only`) is not offered yet.
 - Each mode's own practice run (`--dry-run`) has to pass before the mode is listed.
 - A kit's test launchers that pass `--movie-check` (the A6700, A7R V, A9 III and ZV-E10 II kits have them) are not offered yet: the app runs the closing movie-mode check itself, and those launchers refuse the option the app uses for that. The app says how many modes it holds back.
 - A launcher whose comments say "UNTESTED ON" its camera is listed as not run yet. When the kit's main launcher says so, the camera's page says the kit is not tested on that camera.

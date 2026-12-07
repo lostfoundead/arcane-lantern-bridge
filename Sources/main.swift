@@ -458,7 +458,7 @@ final class Model: ObservableObject {
     nonisolated static let kitOwner = "ArcaneLantern"
     nonisolated static let kitSuffix = "-open-gate-test"
     nonisolated static var appVersion: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0" }
-    static let scanner = 6                       // the version of kit_modes.py's output this app reads
+    static let scanner = 7                       // the version of kit_modes.py's output this app reads
     /// What the kit in use says about itself, by camera id: untested on this camera or not. Empty until it is read.
     @Published var kitUntested: [String: Bool] = [:]
     private var kitQuestions: [String: [String]] = [:]
@@ -3143,6 +3143,32 @@ extension Model {
             let twice = look()
             check("new kit: one that asks its two questions twice is not ready", twice?.ok == false && twice?.camera == nil
                   && twice?.why == "this kit asks its questions in a way the app's safety check does not accept.", twice?.why ?? "no answer")
+
+            // The launcher form of 6 December 2026: a licence line first, and a line that names the launcher for the kit's
+            // own run.sh. And the YES question worded two ways (a read-only check, or the write). Both are read.
+            func newForm(export: String, yes: String, run: String = "") -> Candidate? {
+                try? "#!/bin/bash\n# SPDX-License-Identifier: GPL-3.0-only. Copyright (C) 2026 A Stand-In\n# A7S (firmware 3.20): THE OPEN GATE, a stand-in.\n# UNTESTED ON AN A7S. Writes nothing.\nVERSION=\"1.0\"\n\(export)\nprintf '\\033]0;%s\\007' \"A7S open gate - kit $VERSION\"\necho \"==== A7S open gate, kit $VERSION ====\"\ncd \"$(dirname \"$0\")\" || exit 1\nexec \"$PWD/run.sh\" apply apply \"$@\"\n"
+                    .write(to: newKit.appendingPathComponent("macos/open_gate_apply.command"), atomically: true, encoding: .utf8)
+                try? "FIRMWARE = \"3.20\"\nWORDS = (\"--firmware-shown\", \"--go\", \"--selftest\", \"check\")\n\(run)"
+                    .write(to: newTools.appendingPathComponent("a7s_run.py"), atomically: true, encoding: .utf8)
+                try? "WORDS = (\"--dry-run\", \"apply\", \"putback\")\nwhat = \"apply\"\ninput(\"\(firmwareQ)\")\ninput(\(yes))\n"
+                    .write(to: newTools.appendingPathComponent("a7s_apply.py"), atomically: true, encoding: .utf8)
+                return look()
+            }
+            let kitNamed = "export KIT_LAUNCHER=\"A7S open gate\" KIT_VERSION=\"$VERSION\""
+            let kitTwoWays = "\"Type YES to %s: \" % (\"run the read-only check\" if what == \"big6-check\" else \"write to the camera's memory\")"
+            let kitFormed = newForm(export: kitNamed, yes: kitTwoWays)
+            check("new kit: a launcher with a licence line and its name for run.sh is read, and so is a YES question worded two ways",
+                  kitFormed?.ok == true && kitFormed?.name == "A7S" && kitFormed?.untested == true && kitFormed?.firmware == "3.20", kitFormed?.why ?? "no answer")
+            let kitOther = newForm(export: "export PATH=\"/tmp\"", yes: kitTwoWays)
+            check("new kit: a launcher that sets anything else is not read", kitOther?.ok == false
+                  && kitOther?.why == "this kit has no main launcher the app can read yet.", kitOther?.why ?? "no answer")
+            let kitReadBack = newForm(export: kitNamed, yes: kitTwoWays, run: "import os\nNAME = os.environ.get(\"KIT_LAUNCHER\")\n")
+            check("new kit: a launcher's name for run.sh is not read when the kit's scripts read it", kitReadBack?.ok == false
+                  && kitReadBack?.why == "this kit has no main launcher the app can read yet.", kitReadBack?.why ?? "no answer")
+            let kitFilled = newForm(export: kitNamed, yes: "\"Type YES to %s: \" % what")
+            check("new kit: a YES question filled in from something the app cannot read is not ready", kitFilled?.ok == false
+                  && kitFilled?.why == "this kit asks its questions in a way the app's safety check does not accept.", kitFilled?.why ?? "no answer")
             try? fm.removeItem(at: newKit.appendingPathComponent("macos"))
             let noMac = look()
             check("new kit: one without Mac files is not ready, and says why", noMac?.ok == false && noMac?.why == "this kit has no Mac files yet.", noMac?.why ?? "no answer")

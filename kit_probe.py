@@ -75,7 +75,7 @@ def look(kit, ident):
         out["why"] = DIFFERENT
         return out
     main = macos / "open_gate_apply.command"
-    read = kit_modes.launcher(main) if main.is_file() else None
+    read = kit_modes.launcher(main, kit_modes.reads_launcher_name(kit)) if main.is_file() else None
     if not read or read[1] != ["apply"]:
         out["why"] = NO_MAIN
         return out
